@@ -76,4 +76,4 @@ Then, in a repository, ask:
 
 ## Licence
 
-Not chosen yet.
+MIT. See [LICENSE](LICENSE).
