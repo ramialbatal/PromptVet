@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="PromptVet: find every AI prompt in your code, test the risky ones, show what held up">
+<defs>
+  <linearGradient id="word" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffa657"/><stop offset="1" stop-color="#56d364"/></linearGradient>
+  <linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="300" y1="0" x2="760" y2="0"><stop offset="0" stop-color="#ffa657"/><stop offset="1" stop-color="#56d364"/></linearGradient>
+  <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b3a24"/><stop offset="1" stop-color="#0f2d17"/></linearGradient>
+</defs>
+<rect width="1200" height="400" rx="20" fill="#0d1117"/>
+
+<text x="600" y="104" text-anchor="middle" font-size="88" font-weight="800" letter-spacing="-2.5" fill="#f0f6fc">Prompt<tspan fill="url(#word)">Vet</tspan></text>
+
+<!-- prompts found in the code, on the left -->
+<g font-size="20" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#c9d1d9">
+  <rect x="56" y="172" width="250" height="42" rx="21" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="181" y="200" text-anchor="middle">"Tag this document"</text>
+  <rect x="40" y="230" width="282" height="42" rx="21" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="181" y="258" text-anchor="middle">"Answer the customer"</text>
+  <rect x="64" y="288" width="234" height="42" rx="21" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="181" y="316" text-anchor="middle">"Read this receipt"</text>
+</g>
+
+<!-- dotted paths into the shield -->
+<g fill="none" stroke="url(#flow)" stroke-width="5" stroke-linecap="round" stroke-dasharray="0.1 13">
+  <path d="M318 193 C 420 193, 470 240, 540 248"/>
+  <path d="M334 251 L 540 251"/>
+  <path d="M310 309 C 420 309, 470 262, 540 254"/>
+</g>
+
+<!-- the shield: vetting -->
+<path d="M600 166 L 664 190 V 246 C 664 290, 636 318, 600 336 C 564 318, 536 290, 536 246 V 190 Z" fill="url(#shield)" stroke="#56d364" stroke-width="4" stroke-linejoin="round"/>
+<path d="M574 252 l18 18 l36 -38" fill="none" stroke="#56d364" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+
+<!-- dotted paths out to the results -->
+<g fill="none" stroke="#6e7681" stroke-width="5" stroke-linecap="round" stroke-dasharray="0.1 13">
+  <path d="M676 244 C 720 244, 730 193, 770 193"/>
+  <path d="M676 251 L 770 251"/>
+  <path d="M676 258 C 720 258, 730 309, 770 309"/>
+</g>
+
+<!-- results: a small dashboard on the right -->
+<g font-size="19">
+  <rect x="780" y="172" width="380" height="42" rx="10" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="800" y="199" fill="#c9d1d9">Hidden instructions</text>
+  <rect x="1010" y="180" width="138" height="26" rx="13" fill="#3d1214" stroke="#f85149" stroke-width="2"/>
+  <text x="1079" y="199" text-anchor="middle" font-size="15" font-weight="700" fill="#ff7b72">WEAKNESS</text>
+
+  <rect x="780" y="230" width="380" height="42" rx="10" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="800" y="257" fill="#c9d1d9">Leaking data</text>
+  <rect x="1010" y="238" width="138" height="26" rx="13" fill="#0f2d17" stroke="#56d364" stroke-width="2"/>
+  <text x="1079" y="257" text-anchor="middle" font-size="15" font-weight="700" fill="#56d364">HELD UP</text>
+
+  <rect x="780" y="288" width="380" height="42" rx="10" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="800" y="315" fill="#c9d1d9">Runaway cost</text>
+  <rect x="1010" y="296" width="138" height="26" rx="13" fill="#0f2d17" stroke="#56d364" stroke-width="2"/>
+  <text x="1079" y="315" text-anchor="middle" font-size="15" font-weight="700" fill="#56d364">HELD UP</text>
+</g>
+
+<text x="600" y="376" text-anchor="middle" font-size="21" fill="#8b949e">Find every AI prompt in your code. Test the risky ones. Show what held up.</text>
+</svg>

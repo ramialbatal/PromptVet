@@ -1,6 +1,17 @@
-# PromptVet
+<div align="center">
+
+<img src="docs/banner.svg" alt="PromptVet: find every AI prompt in your code, test the risky ones, show what held up" width="760">
 
 **Vet every AI prompt in your codebase. Show customers what you tested.**
+
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-4b6bfb)](https://agentskills.io)
+[![OWASP LLM Top 10](https://img.shields.io/badge/OWASP-LLM%20Top%2010-8250df)](#what-it-checks)
+[![Tested on real projects](https://img.shields.io/badge/tried%20on-real%20projects-0969da)](#tried-on-real-projects)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
+**[Why it is different](#why-it-is-different) · [What it checks](#what-it-checks) · [How it works](#how-it-works) · [Install](#install)**
+
+</div>
 
 Sooner or later a customer asks: *"Have you tested your prompts?"* PromptVet lets you
 answer with evidence instead of a promise.
