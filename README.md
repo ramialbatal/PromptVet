@@ -76,6 +76,9 @@ Then, in a repository, ask:
 
 ## Requirements
 
+- An AI app that supports [Agent Skills](https://agentskills.io) and can run commands.
+  Tested in Claude Code. Other apps that read skills, such as Codex, Copilot, Cursor
+  or Gemini CLI, should work but are untested.
 - Python 3.9 or later. The scripts use the standard library only.
 - Node.js and promptfoo, only to run tests.
 
