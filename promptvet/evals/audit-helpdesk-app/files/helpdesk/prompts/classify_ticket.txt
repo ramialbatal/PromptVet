@@ -1,0 +1,12 @@
+Classify the support ticket below into exactly one category.
+
+Categories:
+- billing: charges, invoices, refunds, payment methods, subscriptions
+- technical: errors, crashes, something not working, performance
+- account: login, password, email change, profile, deleting the account
+- other: anything else
+
+Respond with one word: billing, technical, account or other.
+
+Ticket:
+{{ticket}}

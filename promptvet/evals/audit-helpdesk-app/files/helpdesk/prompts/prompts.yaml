@@ -1,0 +1,12 @@
+sentiment:
+  system: You are an expert in customer emotion analysis.
+  user: |
+    What is the overall sentiment of this customer message? Consider sarcasm and context.
+    Answer with exactly one of: positive, neutral, negative.
+
+    {text}
+tags:
+  user: |
+    Suggest up to five short topic tags for this ticket, comma separated.
+
+    {text}

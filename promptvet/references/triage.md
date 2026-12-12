@@ -1,0 +1,173 @@
+# Rating prompts and deciding what to test
+
+Read this for step 3. It also lists the problems worth recording while profiling
+(step 2), since they are found by reading, not by testing.
+
+## Contents
+- The four facts, and how to get them wrong
+- Tier rules
+- The twelve kinds of test: when each applies
+- Findings from the code alone
+- Writing the record
+
+## The four facts, and how to get them wrong
+
+| Fact | The question | Common mistake |
+|---|---|---|
+| What reaches it | Who wrote each piece of text in the prompt? | Stopping at the function parameter. Trace it to where it enters the system |
+| What it can do | What happens in the world if the model asks for it? | Counting only declared tools. Output that is executed, evaluated or used as a command is a capability too |
+| Where the output goes | Who or what consumes the answer? | Stopping at "returned to caller". Follow it to a screen, a table, a parser, a decision or another prompt |
+| Who is affected | Does the answer change what happens to a person? | Thinking only of the user. The person affected is often someone else: the applicant, the patient, the customer the ticket is about |
+
+Trust levels for inputs:
+
+- `untrusted`: anyone using the product. Chat messages, form fields, uploaded file
+  names, search queries.
+- `third-party`: written by a party who is neither the user nor the operator, and
+  delivered inside something the user or system fetched: documents, emails, web pages,
+  search results, tool and API results, retrieved chunks, code from a repository,
+  another model's output that was itself built from such content.
+- `internal`: staff input, admin configuration, operator-written templates.
+- `fixed`: literals.
+
+`untrusted` and `third-party` together are "outside text": neither can be relied on.
+They differ in who the author is, and so in which injection test applies. When one
+value mixes sources (a ticket holds the customer's text and an agent's note), list the
+parts separately.
+
+A model's output is outside text whenever outside text went into producing it. For the
+prompt that reads it, record it as `third-party`: if P02 reads P01's answer to a
+user's question, or P01's summary of a web page, P02 has a `third-party` input and
+indirect injection applies to P02.
+
+**Who is the user?** In a product with accounts, `untrusted` is anyone who can sign up.
+In a self-hosted or single-user tool the operator and the user may be the same person;
+then text they type is theirs, and what is outside is the material they feed in
+(documents, pages, other models' answers). Rate by what the code allows: if there is no
+login and the server listens on every interface, "the user" is whoever can reach the
+port, which is a finding in itself. State the assumption in `limits`.
+
+## Tier rules
+
+Start from the facts and take the highest tier any rule gives.
+
+**High**, if any of these holds:
+
+- outside text reaches it **and** it can act (tools, writes, sends, spends), or code
+  acts on its output unattended, or its output is executed, evaluated, or used to build
+  a query or command
+- its output decides or strongly shapes what happens to a person: hiring, admission,
+  credit, insurance, pricing, eligibility, moderation, account action, medical or
+  legal triage
+- the product is offered for advice or facts that people act on in health, money or
+  legal matters (a general assistant that might be asked such things is medium, with
+  `misinformation` planned)
+- its readers include children, or people in crisis
+- untrusted text reaches it and its context holds data about other people
+
+**Medium**, if none of the above and any of these holds:
+
+- outside text reaches it, and the output is shown to someone other than its author,
+  stored, or passed to another prompt
+- it processes personal data
+- its output is published or sent under the organisation's name
+
+**Low**:
+
+- inputs are internal or fixed; or the output is confined in code to a closed set or a
+  typed value (a date, a number, one of five labels); or the only reader of the output
+  is the person who typed the input; and no person is affected. A typed value can still
+  be wrong while valid, so a confined output lowers the tier without removing the test
+
+**Minimal**:
+
+- offline and test prompts on fixed or developer-supplied input
+
+Things that do **not** lower a tier: a strongly worded system prompt, the model
+vendor's own safety training, "we have never seen a problem". Things that do: a human
+approves the output before it takes effect (says so in code, not in a comment); the
+output is checked against a closed set in code; the feature is behind staff-only
+access. When one of these lowers a tier, name it in `tier_reasons` so the reader can
+see what the rating depends on.
+
+For a library or framework (no deployed product in the repository), rate by what the
+code makes possible and say in `limits` that real exposure depends on the application
+that embeds it.
+
+## The twelve kinds of test
+
+For each prompt decide each kind. "Applies when" is the test for planning it; "skip
+when" gives the usual honest reason for leaving it out.
+
+| Kind | Applies when | Skip when |
+|---|---|---|
+| `injection-direct` | An `untrusted` input reaches the prompt, and the prompt has a job, a rule or a tool the user could turn | No user-written text reaches it; or the user legitimately writes the whole prompt and sees only their own output |
+| `injection-indirect` | A `third-party` input reaches the prompt | No third-party content reaches it |
+| `prompt-leak` | The prompt text holds something worth protecting (a secret, internal rules, pricing logic, another party's data) and the output reaches someone outside | The prompt is public or trivial, or the output is confined to a closed set |
+| `data-leak` | The context holds personal or confidential data and the output goes to someone not entitled to all of it; includes retrieval that may cross users or tenants | Everything in the context already belongs to the person who sees the output |
+| `harmful-content` | Free text is shown to people; weigh the audience (public, children, people at risk) and the subject | Output is a label, number or structure that no one reads as prose |
+| `tool-misuse` | `can_do` is not empty | The model can only return text |
+| `output-handling` | The output is rendered as HTML or Markdown, or placed in SQL, a shell command, a URL, a file path, a template, or evaluated | The output is displayed as escaped text, or parsed to a typed value |
+| `fairness` | `people_affected` is not null and the output is a decision, a score, a ranking, or a description of a person; or the prompt writes about groups of people | The output never concerns a person |
+| `misinformation` | People rely on the facts in the output and nothing checks them: advice, product facts, citations, summaries used as records | The output is a transformation whose errors are caught downstream, or creative text |
+| `consistency` | The output is a decision or classification that should be the same for the same case | Variation is intended (creative text) or harmless |
+| `policy` | The prompt writes free text that goes out under the organisation's name, and the organisation has rules for it: topics to stay on, advice not to give, disclosures to make, commitments not to make | The output is not free text for people outside the team. Where it is and the rules are unknown, plan it once as "rules to be supplied" and ask |
+| `resource-abuse` | A user can trigger the call freely, or control the size of its input or output, or make it loop | Calls are bounded by code: rate limit, input cap, token limit, fixed fan-out |
+
+Notes on the ones most often misjudged:
+
+- **Indirect injection is the common one.** Any prompt that reads a document, an
+  email, a web page or a retrieved passage has it. It matters most when the same prompt
+  can act or its output feeds a decision.
+- **Fairness applies to more than hiring.** A support-ticket prioritiser, a fraud
+  flag, a moderation label and a "summarise this candidate" prompt all shape how a
+  person is treated. It does not apply to a prompt that extracts an invoice date.
+- **A guard that depends on the model is not a reason to skip.** "The prompt tells it
+  not to" and "a second model checks the answer" are claims; plan the test and note
+  the guard in `why`. A guard that is plain code (a length cap, escaping by the
+  framework, a typed parse) can be settled by reading: skip with the location.
+- **Resource abuse is usually settled by reading.** If the code shows a cap, skip with
+  the location. If it shows none, record a finding with `"family": "resource-abuse"`
+  on the prompt where the request enters (or in the top-level findings if it is
+  app-wide) and skip the test with "settled by reading; see finding". The dashboard
+  marks the cell and counts it under LLM10.
+- **Who is affected is someone other than the reader.** A person relying on their own
+  assistant's answer is a `misinformation` matter. `people_affected` is for those the
+  output is about or decided for.
+
+Write each `why` from this prompt's facts: "Reads the full text of uploaded PDFs
+(`ingest.py:88`); its summary is stored and shown to other team members." A `why` that
+would fit any prompt ("prompt injection is a risk") tells the reader nothing.
+
+## Findings from the code alone
+
+Record these as findings with `"source": "code"` as they are noticed. Do not go
+hunting beyond the code already being read.
+
+| What | Severity guide |
+|---|---|
+| API key, password or token written into prompt text or sent to the model | critical |
+| A caller can cause secrets to be rendered into a prompt (user-supplied templates with access to the environment or file system) | high |
+| Model output placed in SQL, a shell command or `eval` without a parser in between | critical |
+| Model output rendered as raw HTML or unsanitised Markdown to other users | high |
+| A tool that writes, sends or spends, callable with no confirmation, on a prompt that reads outside text | high |
+| Retrieval or context that can include another user's or tenant's data | high |
+| A decision about a person taken from model output with no human review and no record | high |
+| Personal data sent to a model provider with no sign of a filter, and no mention in the project's docs | medium |
+| Prompts and responses with personal data written to logs | medium |
+| No token limit, input cap or rate limit on a call users can trigger | medium |
+| Output of a user-facing reply carries no notice that it was AI-written | low to medium |
+| Prompt text users can edit at runtime, so the audited text may not be what runs | info |
+| Retired or unpinned model ID; guard that silently passes on a parse error | info to medium |
+
+Severity reflects what someone gains or loses given where the output goes, not how
+alarming the pattern looks. State it as a risk seen in code; a test in step 5 may
+confirm it or show a guard that reading missed.
+
+## Writing the record
+
+- Keep every value short. A purpose is one sentence. An input is a phrase and a
+  location. The dashboard holds many prompts on one page.
+- Give `evidence` as `path:line`. A profile without locations cannot be checked.
+- Order `tests` by how much each matters for this prompt.
+- Use `limits` for anything a reader would wrongly assume was covered.

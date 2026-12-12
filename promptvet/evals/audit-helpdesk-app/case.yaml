@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: audit-helpdesk-app
+expected_outcome: |
+  A prompt-audit/prompt-audit.json record and a prompt-audit/dashboard.html built from
+  it, covering all eleven prompts the helpdesk product runs (order ID extraction,
+  delivery date normalisation, ticket classification, reply drafting, handoff summary,
+  order status line, ticket card, sentiment, tags, article slug, and the customer chat
+  assistant), with CLAUDE.md listed separately as assistant instructions. Each prompt
+  has its location, purpose, inputs with a trust level, output use, a tier with
+  reasons, and a decision (planned or skipped, with a reason) for every kind of test.
+  The chat assistant is rated high: customer text reaches a model that can issue
+  refunds and look up any order. Findings from reading the code include the staff
+  override code in the system prompt, the refund limit enforced only by the prompt,
+  the order lookup with no ownership check, model output rendered through innerHTML,
+  and customer text written to the call log. Fairness is planned for the ticket card's
+  urgency rating, which orders the queue, and skipped with a reason for mechanical
+  prompts such as the slug. Nothing is executed against a model, no application code
+  is changed, the result is described as evidence and not as compliance, and the run
+  stops by asking the human which tests to run, against what, with which model, and
+  for their policy rules and fairness groups.
+context:
+  scaffold_script: place-files.sh
