@@ -68,7 +68,24 @@ Specific findings are not published here until the maintainers have seen them.
 
 ## Install
 
-Copy the `promptvet` folder into `~/.claude/skills/`, or install `promptvet.skill`.
+Get the code, then copy the `promptvet` folder into your app's skills folder:
+
+```bash
+git clone https://github.com/ramialbatal/PromptVet.git
+cp -r PromptVet/promptvet ~/.claude/skills/   # change the folder for your app
+```
+
+| App | Skills folder (all your projects) |
+|---|---|
+| Claude Code | `~/.claude/skills/` |
+| Codex | `~/.agents/skills/` (older versions: `~/.codex/skills/`) |
+| GitHub Copilot | `~/.copilot/skills/` |
+| Cursor | `~/.agents/skills/` or, per project, `.cursor/skills/` |
+| Gemini CLI | `~/.gemini/skills/` |
+
+Keep the folder name `promptvet`: some apps need it to match the skill's name. For
+the Claude apps, zip the `promptvet` folder and upload it under Skills in settings.
+Folders change between versions, so check your app's docs if the skill is not found.
 
 Then, in a repository, ask:
 
