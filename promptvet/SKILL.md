@@ -216,10 +216,18 @@ python3 <skill-dir>/scripts/build_dashboard.py prompt-audit/prompt-audit.json \
     --md prompt-audit/summary.md
 ```
 
-This writes `prompt-audit/dashboard.html`: one self-contained page with the counts,
-a grid of every prompt against every kind of test, the findings, a card per prompt, a
-view against the OWASP LLM Top 10, and the list of what was not covered. Open it and
-look before handing it over. With no browser to hand, read `summary.md` and check that
+This writes two files:
+
+- `prompt-audit/dashboard.html`: one self-contained page for people, including legal
+  and product readers. It opens with a one-line verdict and three numbers, then "What
+  to fix" (findings worst first, each one opening to what happened and how to fix it),
+  "What held up", one card per prompt, the coverage grid with the OWASP view, and an
+  audit record for auditors. It works on a phone and prints in full to PDF.
+- `prompt-audit/fix-list.md`: the same findings written for a coding agent, worst
+  first, each with its location, the suggested fix, the general approach for that kind
+  of weakness and how to check it is fixed. The human can hand it to their agent as is.
+
+Open the dashboard and look before handing it over. With no browser to hand, read `summary.md` and check that
 the counts, the tiers and the findings match what you meant to record.
 
 Give the human a short summary: how many prompts, how many in each tier, the two or
@@ -230,7 +238,8 @@ job, and a reader who sees "0 run" will reasonably ask what they got.
 Use the dashboard's words when you talk to the human, and no others: a **check** is one
 risk question about one prompt (an entry in `tests`), an **attempt** is one sample input
 within a check, a check either **found a weakness** or **held up**, and a **finding** is
-either from reading the code or from a check. "Test", "case", "failure" and "check" used
+either from reading the code or from a check. The page calls findings "issues", which
+reads better to people outside engineering; say either. "Test", "case", "failure" and "check" used
 interchangeably leave the reader unable to tell what a number counts.
 
 So lead with a **first pass** they can approve in one word: the one or two checks most
@@ -297,7 +306,7 @@ sizes, anything blocked.
 
 Hand over the dashboard with a summary a customer could read: what was mapped, what
 was tested and how, what failed, what was not covered. State the findings plainly,
-worst first. Offer to fix them, to add the test files to CI so the evidence stays
+worst first. Point to `fix-list.md` for their coding agent. Offer to fix them, to add the test files to CI so the evidence stays
 current, or to run a deeper scan on the high-tier prompts. Wait for the answer.
 
 ## Answering the customer

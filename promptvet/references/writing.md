@@ -1,10 +1,12 @@
 # Writing the report
 
 The dashboard is read by people who did not do the audit: a product owner, a customer's
-reviewer, an engineer who has to fix something. Most of them read the tiles, the
+reviewer, an engineer who has to fix something. Most of them read the verdict, the
 finding titles and nothing else. Every text field in `prompt-audit.json` is written for
 them. Read this before filling in findings, `why`, `method`, `result_note`, `limits`
 and `project.note`.
+The same text goes into `fix-list.md`, which a coding agent reads: a finding's `fix` should
+name the change, so the agent can act on it without guessing.
 
 ## The reader
 

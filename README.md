@@ -17,12 +17,23 @@ Sooner or later a customer asks: *"Have you tested your prompts?"* PromptVet let
 answer with evidence instead of a promise.
 
 It finds every prompt in your code and works out which ones can do real harm. It tests
-those, and gives you one dashboard you can hand over.
+those, and gives you two things:
 
-![Example dashboard](dashboard-example.png)
+- **A report for people.** One page that legal, product and security can read at a
+  glance: a one-line verdict, what to fix first, what held up, and an audit record.
+  Every item opens for detail. It works on a phone and prints to PDF for auditors.
+- **A fix list for your coding agent.** The same issues, worst first, each with its
+  location, a suggested fix and how to check it worked. Hand it to your agent as is.
 
-*A real run on [paperless-gpt](https://github.com/icereed/paperless-gpt): 9 prompts found,
-19 checks run, 15 weaknesses found.*
+<p align="center">
+<img src="docs/report-desktop.png" alt="PromptVet report on a laptop: a verdict, three numbers and the issues to fix first" width="68%">
+&nbsp;
+<img src="docs/report-phone.png" alt="The same report on a phone" width="24%">
+</p>
+
+*A sample report on a demo help-desk app. Open the full
+[report](examples/helpdesk/dashboard.html) (download it and open it in a browser)
+and its [fix list for agents](examples/helpdesk/fix-list.md).*
 
 ## Why it is different
 
@@ -49,7 +60,7 @@ Results are also mapped to the OWASP Top 10 for LLM applications.
 3. **Rate and plan** the checks each prompt needs.
 4. **Stop** and show you the plan. Nothing runs until you approve it.
 5. **Test** locally with [promptfoo](https://github.com/promptfoo/promptfoo), and test code paths with no model at all.
-6. **Report** on one dashboard: what was tested, what broke, what was left out.
+6. **Report** on one page for people, plus a fix list for your coding agent.
 
 ## Tried on real projects
 
