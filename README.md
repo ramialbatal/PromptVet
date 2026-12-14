@@ -65,8 +65,12 @@ Results are also mapped to the OWASP Top 10 for LLM applications.
 ## Tried on real projects
 
 PromptVet has been tried on **15 real open-source projects** in **7 languages**
-(Python, TypeScript, Go, Rust, Java, Ruby and C#). It found **174 prompts** and ran
-**110 checks** against them.
+(Python, TypeScript, Go, Rust, Java, Ruby and C#). Across all of them:
+
+- **174 prompts** found
+- **110 checks** run: **72 found a weakness**, 38 held up
+- **162 issues** recorded, **26 of them critical or high**. 102 came from reading the code,
+  60 from the checks.
 
 | Project | Language | Prompts |
 |---|---|---|
@@ -88,7 +92,7 @@ PromptVet has been tried on **15 real open-source projects** in **7 languages**
 
 Checks ran on a stand-in model (Claude Haiku) with each project's default prompts.
 Most weaknesses found are common to AI apps, not specific to these projects, so results
-are shown in total rather than per project.
+are shown as totals rather than per project.
 
 Anything that looks like an unreported security bug is left out of published reports
 until the maintainers have seen it.
