@@ -64,18 +64,20 @@ Results are also mapped to the OWASP Top 10 for LLM applications.
 
 ## Tried on real projects
 
-PromptVet has been run on three open-source projects:
+PromptVet has been run on four open-source projects:
 
 | Project | Prompts found | Checks run | Found a weakness | Held up |
 |---|---|---|---|---|
 | [paperless-gpt](https://github.com/icereed/paperless-gpt) | 9 | 19 | 15 | 4 |
 | [graphiti](https://github.com/getzep/graphiti) | 23 | 42 | 25 | 17 |
 | [llm-council](https://github.com/karpathy/llm-council) | 4 | 11 | 8 | 3 |
+| [shell_gpt](https://github.com/TheR1D/shell_gpt) ([report](examples/shell_gpt/dashboard.html)) | 4 | 5 | 2 | 3 |
 
 These runs used a stand-in model (Claude Haiku) with each project's default prompts,
 and most weaknesses found are common to AI apps, not specific to these projects.
 
-Specific findings are not published here until the maintainers have seen them.
+Anything that looks like an unreported security bug is left out of published reports
+until the maintainers have seen it.
 
 ## What it is not
 
