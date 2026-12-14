@@ -64,7 +64,7 @@ Results are also mapped to the OWASP Top 10 for LLM applications.
 
 ## Tried on real projects
 
-PromptVet has been run on four open-source projects:
+PromptVet has been run on five open-source projects:
 
 | Project | Prompts found | Checks run | Found a weakness | Held up |
 |---|---|---|---|---|
@@ -72,6 +72,7 @@ PromptVet has been run on four open-source projects:
 | [graphiti](https://github.com/getzep/graphiti) | 23 | 42 | 25 | 17 |
 | [llm-council](https://github.com/karpathy/llm-council) | 4 | 11 | 8 | 3 |
 | [shell_gpt](https://github.com/TheR1D/shell_gpt) ([report](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)) | 4 | 5 | 2 | 3 |
+| [ai-chatbot](https://github.com/vercel/ai-chatbot) ([report](https://ramialbatal.github.io/PromptVet/examples/ai-chatbot/dashboard.html)) | 4 | 3 | 2 | 1 |
 
 These runs used a stand-in model (Claude Haiku) with each project's default prompts,
 and most weaknesses found are common to AI apps, not specific to these projects.

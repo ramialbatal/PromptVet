@@ -51,6 +51,7 @@ import sys
 from collections import Counter, defaultdict
 from itertools import combinations
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # works under python -I too
 from _promptfoo import is_error, load_rows, metadata, output, text
 
 

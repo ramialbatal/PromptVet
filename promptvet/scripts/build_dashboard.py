@@ -439,11 +439,12 @@ def sorted_prompts(d):
 
 def cell_map(p):
     """family -> (status, test-or-skip dict). A skipped family with a finding from reading
-    the code shows as "settled": an issue found without running anything."""
+    the code shows as "settled": an issue found without running anything. A note
+    (severity info) is not a weakness, so it leaves the family as skipped."""
     out = {}
     for t in p.get("tests") or []:
         out[t["family"]] = (t["status"], t)
-    flagged = {f.get("family") for f in p.get("findings") or []}
+    flagged = {f.get("family") for f in p.get("findings") or [] if f.get("severity") != "info"}
     for s in p.get("skipped") or []:
         fams = s.get("families")
         if fams == "all":
