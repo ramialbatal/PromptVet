@@ -18,6 +18,27 @@ def patterns_for(line: str) -> set:
 
 # (line, pattern that must match). One row per thing a real audit needed the scanner to see.
 MUST_MATCH = [
+    # from the blind test on projects never seen before
+    ("    response = await self._model_client.create(messages=llm_messages)", "client-call"),
+    ("        let s = self.chat().create(request).await", "client-call"),
+    ("    result, err := o.client.CreateChat(ctx, req)", "client-call"),
+    ("    return await generate_chat_completion(request, form_data=payload, user=user)", "client-call"),
+    ("    const response = await createLLMResponse({", "client-call"),
+    ("    const generator = llm.streamChat(promptMessages, abortController.signal, {", "client-call"),
+    ("    var reply = await this.chatCompletionsClient.CompleteAsync(settings);", "client-call"),
+    ("    trial_message = UserMessage(", "prompt-builder"),
+    ("    output.push(ChatCompletionRequestMessage::System(", "prompt-builder"),
+    ("    form_data['messages'] = add_or_update_system_message(", "prompt-builder"),
+    ("TOOL_OPEN_PATH = ToolSchema(", "tool-builder"),
+    ("      type: 'function',", "tool-builder"),
+    ('    description: "List files and folders in a given directory",', "spec-description"),
+    ('    description="Create/update a file on the canvas with the provided content.",', "spec-description"),
+    ("const _conversationTemplate = `The following is a friendly conversation", "template-name"),
+    ("const stableCodeFimTemplate: AutocompleteTemplate = {", "template-name"),
+    ("pub fn default_system_prompt() -> String {", "template-name"),
+    ("export function buildAgentInstructions({", "template-name"),
+    ("    payload['instructions'] = (", "prompt-name"),
+    ("    this.description_for_model = `// Transform any image description", "prompt-name"),
     ("You MUST answer in JSON.", "persona"),
     ('    system_reminder = """# *SEARCH/REPLACE block* Rules:', "prompt-name"),
     ('    next_step_template: str = "Observation: {{observation}}"', "prompt-name"),
@@ -82,6 +103,13 @@ MUST_MATCH = [
 
 # (line, pattern that must NOT match): false alarms seen in real repositories.
 MUST_NOT_MATCH = [
+    ("    user = self.db_client.create(name=name)", "client-call"),
+    ("    response = await httpClient.SendAsync(request);", "client-call"),
+    ("    model.predict(X_test)", "client-call"),
+    ("    msg = UserMessage()", "prompt-builder"),
+    ("return render_template('index.html')", "template-name"),
+    ("def render_template(name):", "template-name"),
+    ('  "description": "A small web app",', "client-call"),
     ("you are now logged in as the admin user", "persona"),
     ("if 你是否确认:", "cjk-instruction"),
     ('ERROR_MESSAGE = "Unable to connect to the server, please try again later."', "prompt-constant"),

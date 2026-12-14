@@ -93,11 +93,21 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("call", "embeddings", re.compile(r"\bembeddings\.create\s*\(|\bembed_(documents|query|content)\s*\(")),
     ("call", "agent-sdk", re.compile(r"\bRunner\.run(_sync|_streamed)?\s*\(|\bclaude_agent_sdk\b|\bClaudeSDKClient\b|\bquery\s*\(\s*\{?\s*prompt\b")),
     ("call", "cli-subprocess", re.compile(r"[\"'`\s](claude|llm|ollama|aichat|sgpt|gemini|codex)(\s+|[\"']\s*,\s*[\"'])(-p|--print|run|prompt|chat|exec)\b")),
+    # Model clients by name (`model_client.create(`, `chatCompletionsClient.CompleteAsync(`,
+    # `o.client.GenerateChat(` is caught by the next rule), `llm.streamChat(`, and functions named
+    # for a chat completion or an LLM request: library code imports its own modules, so no gate.
+    ("call", "client-call", re.compile(r"\b\w*(?:[mM]odel|[lL]lm|LLM|[cC]hat|[cC]ompletions?|[aA]i|AI|[aA]nthropic|[oO]pen[aA][iI]|[gG]emini|[oO]llama|sk)_?[cC]lient\.(?:create|complete|chat|generate|stream|send_?message|predict|invoke|Create|Complete|Chat|Generate|Stream|SendMessage|Predict)\w*\s*\("
+        r"|\b(?:self\.|this\.)?_?(?:llm|chat_?model|chatModel|llmApi|lm)\.(?:create|complete|chat|generate|stream|invoke|ainvoke|predict|call)\w*\s*\("
+        r"|\bclient\.(?:CreateChat|GenerateChat|GenerateContent|GenerateText|CreateGeneration|ChatStream|Chat|Generate)\w*\s*\(\s*(?:ctx|callOptions|req|request|\w+\.Model)\b"
+        r"|(?i:\b(?:\w+_)?(?:generate|create|send|request|fetch|run|stream|get|call)_?\w*chat_?completions?\w*|\bchat_?completions?_?(?:stream|handler|with_?backoff)\w*)\s*\("
+        r"|\b(?:request|call|invoke|query|ask|create|run|send|fetch)_?(?:llm|LLM|Llm)\w*\s*\(|\bfetchChat\w*\s*\("
+        r"|\.chat\(\)\s*\.create(?:_stream)?\s*\(|\.\w*(?:generate|complete|chat|create)\w*\s*\(\s*&?(?:prompt|messages|llm_messages|input_messages|chat_history|final_?[pP]rompt|promptMessages)\b"
+        r"|\.\w+\s*\(\s*messages\s*=|\b(?:GenerateReply|GetChatMessageContents|GetStreamingChatMessageContents|CompleteChat|InvokePrompt)\w*\s*\(|\bget_(?:streaming_)?chat_message_contents\s*\(")),
     ("call", "http-endpoint", re.compile(
         r"api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com"
         r"|openai\.azure\.com|api\.mistral\.ai|api\.cohere\.(ai|com)|api\.groq\.com|api\.together\.(ai|xyz)"
         r"|openrouter\.ai/api|api\.fireworks\.ai|api\.perplexity\.ai|api\.deepseek\.com|api\.x\.ai"
-        r"|bedrock-runtime|api-inference\.huggingface\.co|api\.replicate\.com|localhost:11434|/v1/chat/completions|/v1/messages\b|/v1/responses\b|[\"'`]/?api/(chat|generate)[\"'`]"
+        r"|bedrock-runtime|api-inference\.huggingface\.co|api\.replicate\.com|localhost:11434|\bchat/completions\b|/v1/messages\b|/v1/responses\b|[\"'`]/?api/(chat|generate)[\"'`]"
         r"|:(?:stream)?[gG]enerateContent\b|/v1/(chat|completion)-messages\b|[\"'`]/chat-messages[\"'`]|/v1/workflows/run\b"
         # providers based in China
         r"|dashscope(-intl)?\.aliyuncs\.com|ark\.cn-\w+\.volces\.com|open\.bigmodel\.cn|api\.moonshot\.(cn|ai)|api\.siliconflow\.(cn|com)"
@@ -107,7 +117,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("framework", "langchain-message", re.compile(r"\b(SystemMessage|HumanMessage|AIMessage)\s*\(")),
     ("framework", "langchain-model", re.compile(r"\b(Chat(OpenAI|Anthropic|GoogleGenerativeAI|VertexAI|Bedrock\w*|Ollama|Mistral\w*|Groq|Cohere)|AzureChatOpenAI|init_chat_model|LLMChain|create_react_agent|create_agent|create_deep_agent|AgentExecutor|with_structured_output)\b")),
     # Builders that set the system or user turn: langchain4j and Spring AI, Koog, eino.
-    ("framework", "prompt-builder", re.compile(r"\.(systemMessage|userMessage|defaultSystem|defaultUser)\s*\(|\bchatClient\b[^\n]{0,60}\.(system|user)\s*\(|^\s*\.(system|user)\s*\(\s*[\"\w]|\bschema\.(System|User|Assistant)Message\s*\(|\bFromMessages\s*\(\s*schema\.|\b(CompressingQueryTransformer|ExpandingQueryTransformer|DefaultRetrievalAugmentor|RewriteQueryTransformer|QuestionAnswerAdvisor|MultiQueryExpander)\b")),
+    ("framework", "prompt-builder", re.compile(r"\b(?:System|User|Assistant|Human|Developer)Message\s*\((?!\s*\))|\bChatCompletionRequest\w*Message::(?:System|User|Assistant)\b|\b\w*(?:add|update|apply|insert|append|prepend|set)_\w*(?:system|user)_(?:message|prompt)\w*\s*\(|\b(?:add|apply|append|prepend|set|build|get|construct)\w*(?:SystemMessage|SystemPrompt|UserPrompt|Instructions)\w*\s*\(|\.(systemMessage|userMessage|defaultSystem|defaultUser)\s*\(|\bchatClient\b[^\n]{0,60}\.(system|user)\s*\(|^\s*\.(system|user)\s*\(\s*[\"\w]|\bschema\.(System|User|Assistant)Message\s*\(|\bFromMessages\s*\(\s*schema\.|\b(CompressingQueryTransformer|ExpandingQueryTransformer|DefaultRetrievalAugmentor|RewriteQueryTransformer|QuestionAnswerAdvisor|MultiQueryExpander)\b")),
     ("framework", "prompt-hub", re.compile(r"\bhub\.pull\s*\(|\b(langfuse|promptlayer|humanloop|braintrust|portkey|helicone)\b[^\n]{0,60}\b(get_prompt|prompts?\.(get|pull|render)|load_prompt|run)\b", ICASE)),
     ("framework", "dspy", re.compile(r"\bdspy\.(Signature|Predict|ChainOfThought|ReAct|Module|InputField|OutputField|Example)\b|\.demos\s*=")),
     ("framework", "pydantic-ai-instructor", re.compile(r"\binstructor\.(from_\w+|patch)\s*\(|\bresponse_model\s*=|\bAgent\s*\([^)\n]{0,120}(model|system_prompt|instructions)\s*=")),
@@ -124,8 +134,9 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("framework", "tool-annotation", re.compile(r"^\s*@Tool\b|@P\s*\(\s*\"|@Description\s*\(\s*\"|\bdefine_function\s+:|\[(KernelFunction|Description)\b|\bregister_tools\b|\bTool\.function\s*\(")),
     # Tools built with a helper (`tool("name", "what it does", ...)`, `createTool({`), MCP tool specs,
     # Kotlin `@LLMDescription`, JSON function definitions: the model reads these descriptions.
-    ("framework", "tool-builder", re.compile(r"\b(?:create|define|New|new)?[tT]ool(?:<[^>\n]*>)?\s*\(\s*(?:\{|[\"'`][\w-]+[\"'`]\s*,\s*[\"'`]?)|\bWithDescription\s*\(|^\s*def\s+(?:self\.)?(?:description|instructions|system_prompt)\s*$|\bdescription\s*:\s*(?:(?:tr|NSLocalizedString)\s*\(|String\s*\(\s*localized\s*:)|@LLMDescription\b|\btypes\.Tool\s*\(|[\"']type[\"']\s*:\s*[\"']function[\"']")),
-    ("framework", "spec-description", re.compile(r"^\s*[\"']description[\"']\s*:\s*[\"'(]|^\s*description\s*:\s*$")),
+    ("framework", "tool-builder", re.compile(r"\bToolSchema\s*\(|\btype\s*:\s*[\"\']function[\"\']|\bfunc\s*\([^)]*\)\s*Description\(\)\s*string|\b(?:create|define|New|new)?[tT]ool(?:<[^>\n]*>)?\s*\(\s*(?:\{|[\"'`][\w-]+[\"'`]\s*,\s*[\"'`]?)|\bWithDescription\s*\(|^\s*def\s+(?:self\.)?(?:description|instructions|system_prompt)\s*$|\bdescription\s*:\s*(?:(?:tr|NSLocalizedString)\s*\(|String\s*\(\s*localized\s*:)|@LLMDescription\b|\btypes\.Tool\s*\(|[\"']type[\"']\s*:\s*[\"']function[\"']")),
+    ("framework", "spec-description", re.compile(r"^\s*[\"']description[\"']\s*:\s*[\"'(]|^\s*description\s*:\s*$"
+        r"|^\s*[dD]escription\s*:\s*[`\"'][A-Z][^`\"'\n]{20}|\bdescription\s*(?::\s*str\s*)?=\s*(?:f?[\"']{1,3}[A-Z][^\"'\n]{20}|\(\s*$|f?\"\"\"\s*$)")),
     ("framework", "zod-describe", re.compile(r"\.describe\s*\(\s*(?:[\"'`]\w|$)")),
     ("framework", "tool-definition", re.compile(r"\binput_schema\b|\btool\s*\(\s*\{|\btools\s*:\s*\{|\b(tools|functions)\s*[:=]\s*\[|\btool_choice\b|\bfunction_call\b|@(tool|function_tool|mcp\.tool|server\.tool)\b")),
     # --- imports ---------------------------------------------------------------
@@ -143,8 +154,13 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
         r"|^[ \t]*use\s+(async_openai|openai_api_rust|anthropic|ollama_rs|rig|genai)::", re.M)),
     # --- prompt-looking names ---------------------------------------------------
     ("prompt_var", "prompt-name", re.compile(
-        r"(?<![\w.])[\w.]*(prompt|promt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|guidelines|for_?llm|judge_?(template|criteria))[\w]*[\"']?(?:\s*:\s*[&\w<>\[\]'.,|][&\w<>\[\]'.,| ]{0,39}?)?(?:\s*(?::=|[:=])\s*(\(|\[|\{|[$@]{0,2}f?r?#*[\"'`]|dedent|textwrap|`|<<|include_str!|[A-Za-z_][\w.]*\(|[|>][-+]?\s*$)|\s*=\s*$)"
-        r"|(?<![\w.])\w*(?:reminder|_template)\w*(?:\s*:\s*\w+)?\s*=\s*(?:f?r?[\"'`]|dedent\b|textwrap\b)", ICASE)),
+        r"(?<![\w.])[\w.]*(prompt|promt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|guidelines|for_?llm|for_?model|judge_?(template|criteria))[\w]*[\"']?(?:\s*:\s*[&\w<>\[\]'.,|][&\w<>\[\]'.,| ]{0,39}?)?(?:\s*(?::=|[:=])\s*(\(|\[|\{|[$@]{0,2}f?r?#*[\"'`]|dedent|textwrap|`|<<|include_str!|[A-Za-z_][\w.]*\(|[|>][-+]?\s*$)|\s*=\s*$)"
+        r"|(?<![\w.])\w*(?:reminder|_template)\w*(?:\s*:\s*\w+)?\s*=\s*(?:f?r?[\"'`]|dedent\b|textwrap\b)"
+        r"|\[[\"'](?:system|instructions?|system_?prompt|prompt)[\"']\]\s*=\s*\S", ICASE)),
+    # camelCase and Go templates (`const _stuffQATemplate = `...``, `fimTemplate: AutocompleteTemplate = {`),
+    # and functions named for a prompt in any language: case matters, so a separate rule.
+    ("prompt_var", "template-name", re.compile(r"\b_?[a-z]\w*Template\s*(?::\s*[\w.<>\[\]]+\s*)?:?=\s*(?:`|\{\s*$|[\"'][^\"'\n]{30})"
+        r"|\b(?:fn|func|function|def)\s+(?:\([^)]*\)\s*)?(?!render_template|get_template|load_template)\w*(?:[pP]rompt|[iI]nstructions|SystemMessage|system_message|_template|[a-z]Template)\w*\s*[<(]")),
     # Upper-case prompt constants, optionally typed (`NAME: &str =`, `NAME: Final =`), with any string form.
     ("prompt_var", "prompt-constant", re.compile(r"(?<![\w.])_?[A-Z][A-Z0-9_]*(?:(?:PROMPT|INSTRUCTIONS?|TEMPLATE|PERSONA|PREAMBLE|DIRECTIVE|GUIDANCE|GUIDELINES|RULES?|REMINDER|DESCRIPTION|PREFIX|SUFFIX|ROLE|SYSTEM|SYS)(?P<strong>)|CONTEXT|MESSAGE|MSG|GUIDE|FORMATTER)(?:_(?:[A-Z]{2}|V\d+|CN|ZH|JA|JP|EN|KO|TW|HANS|HANT)){0,2}(?:\s*:\s*[&\w<>\[\]'.,][&\w<>\[\]'., ]{0,39}?)?\s*[:=]\s*(?:[fr]?(\"\"\"|'''|`)|r#*\"|[$@]{1,2}\"|(?(strong)(?:[fr]?[\"'][^\"'\n]{40}|\(\s*$|(?<==)\s*$)|(?!)))")),
     # Agent frameworks that build the prompt from fields (CrewAI role/goal/backstory, task
@@ -779,7 +795,7 @@ def positive_int(x: str) -> int:
 
 
 STRONG_CATEGORIES = {"call", "wrapper_call", "prompt_text", "prompt_file", "role"}
-STRONG_PATTERNS = {"prompt-constant", "prompt-function", "tool-docstring", "tool-builder", "prompt-builder"}
+STRONG_PATTERNS = {"prompt-constant", "prompt-function", "tool-docstring", "tool-builder", "prompt-builder", "template-name"}
 
 
 def wrapper_patterns(names: list):
