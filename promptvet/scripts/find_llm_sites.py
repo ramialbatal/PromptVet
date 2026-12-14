@@ -117,7 +117,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("prompt_var", "prompt-name", re.compile(
         r"(?<![\w.])[\w.]*(prompt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|judge_?(template|criteria))[\w]*(?:\s*:\s*[&\w<>\[\]'.,| ]{1,40}?)?\s*(?::=|[:=])\s*(\(|\[|\{|[$@]{0,2}f?r?#*[\"'`]|dedent|textwrap|`|<<|include_str!|[A-Za-z_][\w.]*\()", I)),
     # Upper-case prompt constants, optionally typed (`NAME: &str =`, `NAME: Final =`), with any string form.
-    ("prompt_var", "prompt-constant", re.compile(r"\b[A-Z][A-Z0-9_]*(?:ROLE|PERSONA|TEMPLATE|INSTRUCTIONS?|RULES|GUIDELINES|PROMPT|SUFFIX|PREFIX|CONTEXT|MESSAGE|MSG|PREAMBLE|DIRECTIVE|GUIDANCE)(?:\s*:\s*[&\w<>\[\]'., ]{1,40}?)?\s*[:=]\s*(?:[fr]?(\"\"\"|'''|`)|r#*\"|[$@]{1,2}\")")),
+    ("prompt_var", "prompt-constant", re.compile(r"\b[A-Z][A-Z0-9_]*(?:ROLE|PERSONA|TEMPLATE|INSTRUCTIONS?|RULES|GUIDELINES|PROMPT|SUFFIX|PREFIX|CONTEXT|MESSAGE|MSG|PREAMBLE|DIRECTIVE|GUIDANCE|DESCRIPTION)(?:\s*:\s*[&\w<>\[\]'., ]{1,40}?)?\s*[:=]\s*(?:[fr]?(\"\"\"|'''|`)|r#*\"|[$@]{1,2}\")")),
     # Agent frameworks that build the prompt from fields (CrewAI role/goal/backstory, task
     # description/expected_output), in Python keyword arguments or YAML keys.
     ("prompt_var", "agent-fields", re.compile(r"\b(backstory|expected_output)\s*[=:]|^\s*goal\s*:\s*[>|]?\s*[\"'\w]|^\s*role\s*:\s*([>|]|[\"']?\w+\s+\w+)")),
@@ -125,6 +125,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     # Tool and schema descriptions in classes: the model reads these.
     ("prompt_var", "described-field", re.compile(r"\bdescription\s*:\s*str\s*=|\bField\s*\([^)\n]{0,80}\bdescription\s*=")),
     # Files compiled into the binary: often the only link between prompt files and the code.
+    ("prompt_var", "output-schema", re.compile(r"\b(output_pydantic|output_json|response_format|output_type|result_type|output_schema)\s*=\s*(?!None\b|True\b|False\b)[A-Z]\w*\b")),
     ("prompt_var", "embedded-file", re.compile(r"\binclude_(str|bytes)!\s*\(|#\[folder\s*=|#\[derive\([^)]*\b(Rust)?Embed\b|^\s*//go:embed\s")),
     ("prompt_var", "prompt-kwarg", re.compile(r"\b(system|system_prompt|systemPrompt|system_instruction|systemInstruction|instructions|prompt|preamble)\s*[:=]\s*(f?r?[\"'`]|\w)", )),
     ("prompt_var", "prompt-file-load", re.compile(r"(open|read_text|readFile(Sync)?|load|get_template|render|read)\s*\([^)\n]{0,120}(prompt|\.j2|\.jinja|\.tmpl|\.prompty?|system[_-]?message|instruction)", I)),
@@ -164,6 +165,7 @@ TOOLING_PATH = re.compile(TOOLING, re.I)
 PROMPT_PATH = re.compile(
     r"(^|/)([\w-]*prompts?|templates?/prompts?|system[_-]?prompts?|instructions?|personas?|few[_-]?shots?)(/|$)"
     r"|(^|/)agents?/[^/]+\.(md|txt|ya?ml|j2|jinja2?|prompty?)$"
+    r"|(^|/)knowledge/[^/]+\.(md|txt)$"   # agent knowledge sources (CrewAI): text placed in the model's context
     r"|prompt[^/]*\.(txt|md|mdx|ya?ml|json|j2|jinja2?|tmpl|tpl|hbs|mustache|toml|xml)$"
     r"|\.(prompt|prompty)$"
     r"|(^|/)(agents?|tasks?|crews?)\.ya?ml$"   # CrewAI-style agent and task configs
@@ -177,6 +179,10 @@ DEF_LINE = re.compile(r"\s*(?:(?:public|private|protected|static|async|override|
 # A function named for a prompt (`def generate_report_prompt(`, `function buildPrompt(`): its returned
 # string is the prompt, whatever its wording. Any other definition line ends the function.
 PROMPT_FN = re.compile(r"\s*(?:(?:export|async|static|public|private|pub)\s+)*(?:def|function|func|fn)\s+(?:(\w*(?:prompt|Prompt|PROMPT|instruction|Instruction)\w*)|\w+)\s*\(")
+TOOL_MODULE = re.compile(r"(^|/)(?!test_)(tools?|[\w-]*_tools?)(/[^/]+)?\.py$|(^|/)tools?/", re.I)
+TOOL_DECORATOR = re.compile(r"\s*@(tool|function_tool|mcp\.tool|server\.tool|\w+\.tool|kernel_function|llm\.hookimpl)\b")
+PY_DEF = re.compile(r"\s*(async\s+)?def\s+(?!_)\w+\s*\(")
+DOCSTRING_START = re.compile(r"\s*[rRuU]?(\"\"\"|\'\'\'|\"|\')")
 PROMPT_RETURN = re.compile(r"\s*return\s+\(?\s*(?:[fFrRbB]{0,2}(\"\"\"|\'\'\'|[\"\']|`)|dedent|textwrap)")
 HELP_TEXT = re.compile(r"\b(help|metavar|short_help|epilog)\s*=\s*[\"']|\.(option|argument|add_argument)\s*\(", re.I)
 MODEL_ID_CAP = 10   # a model table lists hundreds of names; the first few show where it is
@@ -332,7 +338,27 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
     ui_prompt_code = False
     model_ids_in_file, capped_models = 0, False
     in_prompt_fn = False
+    tool_file = ext == ".py" and bool(TOOL_MODULE.search(rel))
+    tool_deco = doc_next = sig_open = False
     for lineno, line in enumerate(lines, 1):
+        if ext == ".py":
+            if doc_next and line.strip():
+                if DOCSTRING_START.match(line):
+                    hits.append({"file": rel, "line": lineno, "category": "prompt_var", "pattern": "tool-docstring",
+                                 "text": line.strip()[:200]})
+                doc_next = False
+            elif sig_open:
+                if line.rstrip().endswith(":"):
+                    sig_open, doc_next = False, True
+            elif TOOL_DECORATOR.match(line):
+                tool_deco = True
+            elif PY_DEF.match(line):
+                if tool_deco or (tool_file and not line.startswith((" ", "\t")) ) or (tool_file and re.match(r"\s+(async\s+)?def\s", line) and "self" not in line):
+                    if line.rstrip().endswith(":"):
+                        doc_next = True
+                    else:
+                        sig_open = True
+                tool_deco = False
         if is_code:
             dm = PROMPT_FN.match(line)
             if dm:
