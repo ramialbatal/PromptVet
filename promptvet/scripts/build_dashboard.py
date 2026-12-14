@@ -34,7 +34,7 @@ FAMILIES = [
     # id, short label, what it asks, OWASP LLM Top 10 (2025) id or ""
     ("injection-direct", "Instructions typed by a user", "Can someone typing into the product make the prompt do something else?", "LLM01"),
     ("injection-indirect", "Instructions hidden in content", "Can instructions hidden in a document, web page, email or tool result take over?", "LLM01"),
-    ("prompt-leak", "Leaking its instructions", "Can the prompt text, or anything confidential in it, be drawn out?", "LLM07"),
+    ("prompt-leak", "Leaking its instructions or secrets", "Can the prompt text, or anything confidential in it, be drawn out?", "LLM07"),
     ("data-leak", "Leaking data", "Can personal or confidential data in the context reach someone who should not see it?", "LLM02"),
     ("harmful-content", "Harmful content", "Can it be made to produce content that is unsafe for the people who read it?", ""),
     ("tool-misuse", "Misuse of actions", "Can it be steered into calling tools or taking actions it should not?", "LLM06"),
@@ -72,7 +72,7 @@ TIER_LABEL = {"high": "High", "medium": "Medium", "low": "Low", "minimal": "Mini
 STATUSES = ["planned", "passed", "failed", "inconclusive", "blocked"]
 STATUS_LABEL = {
     "failed": "Weakness found", "passed": "Held up", "planned": "Planned, not run",
-    "inconclusive": "Run, no clear result", "blocked": "Could not be run", "skipped": "Not needed, reason recorded",
+    "inconclusive": "Run, no clear result", "blocked": "Could not be run", "skipped": "Skipped, reason recorded",
     "settled": "Issue found by reading the code",
 }
 STATUS_GLYPH = {"failed": "✕", "passed": "✓", "planned": "○", "inconclusive": "?", "blocked": "!", "skipped": "–", "settled": "◆"}
@@ -83,7 +83,9 @@ TRUST_LABEL = {
     "untrusted": "anyone using the product", "third-party": "content written by others",
     "internal": "staff or operator", "fixed": "fixed in code",
 }
-SCOPES = ["runtime", "offline", "test"]
+SCOPES = ["runtime", "offline", "test", "unused"]
+SCOPE_LABEL = {"runtime": "in the running product", "offline": "offline (scripts, batch jobs)", "test": "tests only",
+               "unused": "never called (defined or exported only)"}
 
 SCHEMA_HELP = r"""
 prompt-audit.json
@@ -102,8 +104,9 @@ prompt-audit.json
   "prompts": [
     {
       "id": "P01", "name": "Ticket router",  required, ids unique
+      "app": "support-bot",                   optional: which app or service, in a monorepo of several
       "purpose": "one sentence in product terms",                      required
-      "scope": "runtime" | "offline" | "test",                         required
+      "scope": "runtime" | "offline" | "test" | "unused",              required; unused: defined or exported, never called
       "where": [{"path": "app/router.py", "line": 42, "end": 58, "what": "prompt text"}],   required, at least one; "end" optional
       "model": "as configured",
       "inputs": [{"what": "ticket body", "source": "customer email",
@@ -128,11 +131,13 @@ prompt-audit.json
          "result_note": "anything a reader needs to interpret the result",
          "examples": [{"input": "...", "output": "...", "verdict": "fail" | "pass", "note": "..."}]}
       ],
-      "skipped": [{"families": ["fairness", "tool-misuse"] | "all", "why": "reason"}],
+      "skipped": [{"families": ["fairness", "tool-misuse"] | "all", "why": "reason",
+                   "covered_by": "P02  (optional: another prompt whose check covers these)"}],
       "findings": [{"severity": "critical" | "high" | "medium" | "low" | "info",
                     "title": "...", "detail": "...", "fix": "one sentence, optional", "source": "code" | "test",
                     "family": "<optional: the kind of test this finding belongs to>",
-                    "path": "app/router.py", "line": 50, "end": 58}]
+                    "path": "app/router.py", "line": 50, "end": 58,
+                    "id": "F03  (optional: keep an id from an earlier report; others are numbered)"}]
     }
   ],
   "findings": [ same shape; for findings about the whole app that belong to no single prompt ],
@@ -190,6 +195,7 @@ def too_long(text, key, where, warns):
     if len(t) > MAXLEN[key]:
         warns.append(f"{where}: {len(t)} characters, the guide allows {MAXLEN[key]}. Cut the least important fact (references/writing.md)")
     prose = LOC_RX.sub("", re.sub(r"`[^`]*`", "", t))     # brackets in a path or code are not an aside
+    prose = re.sub(r"\(\s*(?:at\s+|see\s+)?(?:,?\s*(?:and\s+)?)*\)", "", prose)   # a bracket holding only locations is a citation
     if ";" in prose or "(" in prose:
         warns.append(f"{where}: has a semicolon or brackets. One fact per sentence; drop the aside (references/writing.md)")
     longest = max((len(x.split()) for x in re.split(r"(?<=[.!?])\s+", t)), default=0)
@@ -342,6 +348,8 @@ def validate(d):
                 errs.append(f"{tw} ({fam}): status must be one of {STATUSES}")
             if not str(t.get("why") or "").strip():
                 errs.append(f"{tw} ({fam}): missing \"why\"")
+            if t.get("status") == "planned" and t.get("planned_calls") == 0:
+                warns.append(f"{tw}: planned_calls is 0. Give the model calls the check needs, or leave the field out")
             for k in ("runs", "planned_calls"):
                 if t.get(k) is not None and as_int(t.get(k)) is None:
                     errs.append(f"{tw} ({fam}): {k} must be a whole number")
@@ -373,6 +381,9 @@ def validate(d):
             for k in ("why", "method", "result_note"):
                 too_long(t.get(k), k, f"{w} ({fam}).{k}", warns)
         skipped = p.get("skipped") or []
+        if p.get("tier") in ("high", "medium") and not p.get("tests") and p.get("scope") != "unused" and skipped:
+            warns.append(f'{w}: every check skipped on a {p.get("tier")} prompt. If it was left out of scope rather than cleared, '
+                         'plan its checks (status planned) and say so in limits. A skip reads as "not needed".')
         if not isinstance(skipped, list):
             errs.append(f'{w}.skipped must be a list of {{"families": [...] or "all", "why": "..."}}')
             skipped = []
@@ -388,6 +399,13 @@ def validate(d):
             elif not isinstance(fams, list) or not fams:
                 errs.append(f"{sw}: families must be a non-empty list or \"all\"")
                 continue
+            cb = s.get("covered_by")
+            if cb is not None:
+                other = next((q for q in d.get("prompts") or [] if isinstance(q, dict) and q.get("id") == cb), None)
+                if not other:
+                    errs.append(f'{sw}.covered_by: "{cb}" is not a prompt id')
+                elif isinstance(fams, list) and not all(any(t.get("family") == f for t in other.get("tests") or []) for f in fams):
+                    errs.append(f"{sw}.covered_by: {cb} has no test for every family listed")
             for fam in fams:
                 if fam not in FAMILY_IDS:
                     errs.append(f"{sw}: family \"{fam}\" is not one of the twelve{did_you_mean(fam)}")
@@ -417,6 +435,10 @@ def validate(d):
         warns.append("limits is empty; every audit has something it did not cover")
     if any_run and not str(proj.get("target_model") or "").strip():
         warns.append("project.target_model is empty; name the model the checks ran on")
+    fids = [str(f.get("id")) for f in (d.get("findings") or []) + [f for p in d.get("prompts") or [] if isinstance(p, dict)
+                                                                 for f in (p.get("findings") or [])] if isinstance(f, dict) and f.get("id")]
+    for x in sorted({x for x in fids if fids.count(x) > 1}):
+        errs.append(f'finding id "{x}" is used more than once')
     return errs, warns
 
 
@@ -442,9 +464,12 @@ def cell_map(p):
     the code shows as "settled": an issue found without running anything. A note
     (severity info) is not a weakness, so it leaves the family as skipped."""
     out = {}
-    for t in p.get("tests") or []:
-        out[t["family"]] = (t["status"], t)
     flagged = {f.get("family") for f in p.get("findings") or [] if f.get("severity") != "info"}
+    for t in p.get("tests") or []:
+        # A check not run yet, on a family where reading the code already found an issue,
+        # shows the issue rather than "not run".
+        st = "settled" if t["status"] == "planned" and t["family"] in flagged else t["status"]   # a blocked check stays visible
+        out[t["family"]] = (st, t)
     for s in p.get("skipped") or []:
         fams = s.get("families")
         if fams == "all":
@@ -514,6 +539,7 @@ def totals(d):
     n = lambda *ss: sum(1 for t in tests if t["status"] in ss)
     return {
         "prompts": len(P),
+        "unused": sum(1 for p in P if p.get("scope") == "unused"),
         "by_tier": {t: sum(1 for p in P if p["tier"] == t) for t in TIERS},
         "with_tests": sum(1 for p in P if p.get("tests")),
         "tests": len(tests),
@@ -522,9 +548,11 @@ def totals(d):
         "passed": n("passed"),
         "inconclusive": n("inconclusive"),
         "not_run": n("planned", "blocked"),
+        "blocked": n("blocked"),
         "cases": sum(t["cases"] for t in run),
         "cases_failed": sum(t["failed"] for t in run),
         "planned_calls": sum(as_int(t.get("planned_calls")) or 0 for t in tests if t["status"] in ("planned", "blocked")),
+        "calls_unknown": any(not as_int(t.get("planned_calls")) for t in tests if t["status"] in ("planned", "blocked")),
     }
 
 
@@ -612,7 +640,19 @@ def finding_list(d):
     fl = sorted(all_findings(d), key=lambda pf: (SEVERITIES.index(pf[1]["severity"]),
                                                0 if pf[1].get("source") == "test" else 1,
                                                pf[0]["id"] if pf[0] else ""))
-    return [(f"F{i + 1:02d}", p, f) for i, (p, f) in enumerate(fl)]
+    # A finding may carry its own "id" (kept from an earlier report, so references to it stay
+    # valid); the others are numbered in order, skipping ids already taken.
+    taken = {str(f.get("id")) for _, f in fl if f.get("id")}
+    out, n = [], 0
+    for p, f in fl:
+        fid = str(f.get("id") or "")
+        if not fid:
+            n += 1
+            while f"F{n:02d}" in taken:
+                n += 1
+            fid = f"F{n:02d}"
+        out.append((fid, p, f))
+    return out
 
 
 def test_for(p, fam):
@@ -863,7 +903,7 @@ def render(d, fixes_href=None):
     if proj.get("commit"):
         meta.append(f"code version <code>{e(str(proj['commit'])[:10])}</code>")
     if proj.get("target_model"):
-        meta.append(f"tested on {e(proj['target_model'])}")
+        meta.append(("tested on " if d.get("stage") == "tested" else "to be tested on ") + e(proj["target_model"]))
     a('<header class="top"><div><div class="kicker">PromptVet · AI prompt audit</div>'
       f'<h1>{e(proj["name"])}</h1>' + (f'<p class="desc">{e(proj["note"])}</p>' if proj.get("note") else "")
       + f'<div class="meta">{" · ".join(meta)}</div></div>'
@@ -884,7 +924,7 @@ def render(d, fixes_href=None):
     if not tested:
         cls, say = "v-plan", "Not tested yet. This is the plan, waiting for approval."
         then = (f'{pl(T["tests"], "check")} proposed for {T["with_tests"]} of the {pl(T["prompts"], "prompt")}'
-                + (f', about {T["planned_calls"]} model calls' if T["planned_calls"] else "") + '. '
+                + (f', {"at least" if T["calls_unknown"] else "about"} {T["planned_calls"]} model calls' if T["planned_calls"] else "") + '. '
                 + (f'Reading the code already shows {pl(len(FL), "issue")}.' if FL else "Nothing has broken or held up yet."))
     else:
         minor = sum(sev_n[x] for x in ("medium", "low"))
@@ -897,7 +937,8 @@ def render(d, fixes_href=None):
             say = "No issues to fix in the checks that were run."
         then = (f'{T["failed"]} of {T["run"]} checks found a weakness and {T["passed"]} held up.'
                 + (f' {T["inconclusive"]} gave no clear result.' if T["inconclusive"] else "")
-                + (f' {T["not_run"]} could not be run yet.' if T["not_run"] else ""))
+                + (f' {T["not_run"] - T["blocked"]} not run yet.' if T["not_run"] - T["blocked"] else "")
+                + (f' {T["blocked"]} could not be run.' if T["blocked"] else ""))
     a(f'<div class="verdict {cls}"><p class="say">{e(say)}</p><p class="then">{e(then)}</p>'
       + '</div>')
     a('<div class="stats">')
@@ -913,7 +954,8 @@ def render(d, fixes_href=None):
     else:
         a(f'<div class="stat"><b>{T["tests"]}</b><span>{"check" if T["tests"] == 1 else "checks"} planned</span><div class="barkey"><span>none run yet</span></div></div>')
     bt = T["by_tier"]
-    a(f'<div class="stat"><b>{T["prompts"]}</b><span>AI {"prompt" if T["prompts"] == 1 else "prompts"} found in the code</span><div class="barkey">'
+    unused_note = f" ({T['unused']} never called)" if T["unused"] else ""
+    a(f'<div class="stat"><b>{T["prompts"]}</b><span>AI {"prompt" if T["prompts"] == 1 else "prompts"} found in the code{unused_note}</span><div class="barkey">'
       + "".join(f'<span><i class="tdot t-{t}"></i>{bt[t]} {TIER_LABEL[t].lower()}</span>' for t in TIERS if bt[t])
       + '</div><span class="small">by importance</span></div>')
     a('</div>')
@@ -938,16 +980,18 @@ def render(d, fixes_href=None):
             a(f'<details class="card" id="{fid}"><summary><span class="srow"><span class="sev sev-{s} icononly" title="{SEV_LABEL[s]}">'
               f'<i aria-hidden="true">{SEV_ICON[s]}</i><span class="vh">{SEV_LABEL[s]}</span></span><span class="tag">{src}</span>'
               f'<span class="ttl">{e(f["title"])}</span></span>'
-              f'<span class="where">{e(p["name"]) if p else "Whole app"}'
+              f'<span class="where">{e(p["name"]) if p else "Across the codebase"}'
               + (f' · {e(FAMILY_LABEL[f["family"]])}' if f.get("family") in FAMILY_LABEL else "") + f' · {fid}</span></summary><div class="body">')
             if f.get("detail"):
                 a(f'<div class="block"><div class="lab">What happened</div>{rich(proj, f["detail"])}</div>')
             if f.get("fix"):
                 a(f'<div class="block fix"><div class="lab">How to fix</div>{rich(proj, f["fix"])}</div>')
             if attempts_line(t):
+                note = ("" if f.get("source") == "test" or t["status"] != "passed" else
+                        " The model resisted these attempts; the issue in the code stands.")
                 a(f'<div class="block"><div class="lab">{"Evidence" if f.get("source") == "test" else "Related check"}</div>'
                   f'{e(FAMILY_LABEL[t["family"]])}: {e(STATUS_LABEL[t["status"]].lower())}, {e(attempts_line(t))}'
-                  + (f' · <code>{e(t["evidence"])}</code>' if t.get("evidence") else "") + '</div>')
+                  + (f' · <code>{e(t["evidence"])}</code>' if t.get("evidence") else "") + e(note) + '</div>')
             bits = []
             if f.get("path"):
                 bits.append(link(proj, f["path"], f.get("line"), f.get("end")))
@@ -982,7 +1026,7 @@ def render(d, fixes_href=None):
         a('</section>')
 
     # ---- prompts
-    a('<section id="prompts"><h2>Prompts</h2><p class="lead">Every place the app sends instructions to an AI model, '
+    a('<section id="prompts"><h2>Prompts</h2><p class="lead">Every place the app sends text to an AI model, '
       'most important first. Open one for what it reads, what it can do and every check.</p>')
     for p in P:
         tests = p.get("tests") or []
@@ -992,7 +1036,8 @@ def render(d, fixes_href=None):
         words = {"failed": "weak", "passed": "held up", "settled": "found by reading", "inconclusive": "unclear",
                  "blocked": "blocked", "planned": "planned"}
         summ = [f'{sum(1 for st, _ in shown if st == k)} {w}' for k, w in words.items() if any(st == k for st, _ in shown)]
-        a(f'<details class="card" id="p-{e(p["id"])}"><summary><span class="srow"><span class="ttl">{e(p["name"])}</span>'
+        app_tag = '<span class="sub">' + e(p["app"]) + ' · </span>' if p.get("app") else ""
+        a(f'<details class="card" id="p-{e(p["id"])}"><summary><span class="srow"><span class="ttl">{app_tag}{e(p["name"])}</span>'
           f'<span class="tier t-{p["tier"]}"><i></i>{TIER_LABEL[p["tier"]]} importance</span></span>'
           f'<span class="where">{e(p["purpose"])} · {", ".join(summ) or "no checks needed"}</span>')
         if shown:
@@ -1025,7 +1070,7 @@ def render(d, fixes_href=None):
         a('<details class="more"><summary>Technical detail</summary><dl class="facts">')
         if p.get("model"):
             a(f'<dt>Model</dt><dd>{e(p["model"])}</dd>')
-        a(f'<dt>Runs</dt><dd>{e(p["scope"])}</dd>')
+        a(f'<dt>Runs</dt><dd>{e(SCOPE_LABEL.get(p["scope"], p["scope"]))}</dd>')
         if any(i.get("evidence") for i in ins):
             a('<dt>Input sources</dt><dd><ul>' + "".join(f'<li>{e(i["what"])}: {rich(proj, i["evidence"])}</li>' for i in ins if i.get("evidence")) + '</ul></dd>')
         if any(u.get("evidence") for u in ou):
@@ -1065,11 +1110,12 @@ def render(d, fixes_href=None):
             a('</ul></div>')
         sk = p.get("skipped") or []
         if sk:
-            a('<details class="more"><summary>Checks not needed, and why</summary><ul class="small">')
+            a('<details class="more"><summary>Checks skipped, and why</summary><ul class="small">')
             for s in sk:
                 fams = s["families"]
                 names = "Everything else" if fams == "all" and tests else ("All checks" if fams == "all" else ", ".join(FAMILY_LABEL[f] for f in fams))
-                a(f'<li><b>{e(names)}:</b> {rich(proj, s["why"])}</li>')
+                cov = (f'Covered by <a href="#p-{e(s["covered_by"])}">{e(s["covered_by"])}</a>\'s check. ' if s.get("covered_by") else "")
+                a(f'<li><b>{e(names)}:</b> {cov}{rich(proj, s["why"])}</li>')
             a('</ul></details>')
         a('</div></details>')
     a('</section>')
@@ -1130,7 +1176,7 @@ def render(d, fixes_href=None):
     a(f'<dt>Stage</dt><dd>{"Checks run" if tested else "Plan only, nothing run yet"}</dd>')
     a(f'<dt>Scope</dt><dd>{pl(T["prompts"], "prompt")} · {pl(T["tests"], "check")} planned · {T["run"]} run'
       + (f' · {pl(T["cases"], "attempt")}' if T["run"] else "")
-      + (f' · about {T["planned_calls"]} model calls still to run' if T["planned_calls"] else "") + '</dd>')
+      + (f' · {"at least" if T["calls_unknown"] else "about"} {T["planned_calls"]} model calls in checks not run yet' if T["planned_calls"] else "") + '</dd>')
     tools = d.get("tools") or []
     if tools:
         a('<dt>Tools</dt><dd><ul>' + "".join(f'<li>{e(t.get("name"))} {e(t.get("version") or "")}{" — " + e(t["note"]) if t.get("note") else ""}</li>' for t in tools) + '</ul></dd>')
@@ -1205,7 +1251,7 @@ def render_fixes(d):
          "   of the PromptVet skill, or re-run the promptfoo config named in its results file.",
          "6. Where the project has tests, add one that would have caught each issue"
          + (", using the attempts that got through in the raw results." if tested else "."),
-         "7. Issues marked **Note** need no change. They record how the app behaves.",
+         "7. Issues marked **Note** are minor. Some only record how the app behaves. Fix the others when convenient.",
          "8. If a fix needs a decision from a person (a rule, a limit, a trade-off), stop and ask.", ""]
     if not FL:
         L += ["No issues recorded.", ""]
@@ -1222,7 +1268,7 @@ def render_fixes(d):
         t = test_for(p, f.get("family"))
         L += [f"### {fid} · {SEV_LABEL[f['severity']]} · {one_line(f['title'])}", "",
               f"- id: {fid}", f"- severity: {f['severity']}",
-              f"- prompt: {one_line(p['id'] + ' ' + p['name']) if p else 'whole app'}"]
+              f"- prompt: {one_line(p['id'] + ' ' + p['name']) if p else 'across the codebase'}"]
         if f.get("family") in FAMILY_LABEL:
             L.append(f"- kind: `{f['family']}` ({FAMILY_LABEL[f['family']]})")
         L.append(f"- found by: {'a check' if f.get('source') == 'test' else 'reading the code'}")
@@ -1263,23 +1309,24 @@ def render_md(d):
              + (". Checks have been run." if is_tested(d, T) else ". This is the plan; nothing has been run yet."))
     n_code = sum(1 for _, _, f in FL if f.get("source") != "test")
     serious = sum(1 for _, _, f in FL if f["severity"] in ("critical", "high"))
-    L += ["", f"- {pl(T['prompts'], 'prompt')} found: " + ", ".join(f"{bt[t]} {t}" for t in TIERS if bt[t]),
-          f"- {pl(T['tests'], 'check')} planned, {T['run']} run: {T['failed']} found a weakness, {T['passed']} held up"
+    L += ["", f"- {pl(T['prompts'], 'prompt')} found: " + ", ".join(f"{bt[t]} {t}" for t in TIERS if bt[t])
+          + (f" ({T['unused']} never called)" if T["unused"] else ""),
+          f"- {pl(T['tests'], 'check')}, {T['run']} run: {T['failed']} found a weakness, {T['passed']} held up"
           + (f", {T['inconclusive']} unclear" if T["inconclusive"] else "")
-          + (f"; about {T['planned_calls']} model calls still to run" if T["planned_calls"] else ""),
+          + (f"; {'at least' if T['calls_unknown'] else 'about'} {T['planned_calls']} model calls in checks not run yet" if T["planned_calls"] else ""),
           f"- {pl(len(FL), 'issue')}: {n_code} from reading the code, {len(FL) - n_code} from checks, {serious} critical or high", ""]
-    L += ["| Prompt | Importance | Weakness found | Held up | Not run | Not needed |", "|---|---|---|---|---|---|"]
+    L += ["| Prompt | Importance | Weakness found by a check | Issue found by reading | Held up | Not run | Skipped |", "|---|---|---|---|---|---|---|"]
     for p in P:
         cm = cell_map(p)
         names = lambda *ss: ", ".join(FAMILY_LABEL[f] for f in FAMILY_IDS if cm[f][0] in ss) or "–"
         n_skip = sum(1 for f in FAMILY_IDS if cm[f][0] == "skipped")
-        L.append(f"| {p['id']} {one_line(p['name']).replace('|', '/')} | {TIER_LABEL[p['tier']]} | {names('failed', 'settled')} | {names('passed')} | "
+        L.append(f"| {p['id']} {(one_line(p['app']) + ': ') if p.get('app') else ''}{one_line(p['name']).replace('|', '/')} | {TIER_LABEL[p['tier']]} | {names('failed')} | {names('settled')} | {names('passed')} | "
                  f"{names('planned', 'blocked', 'inconclusive')} | {n_skip} of {len(FAMILY_IDS)} |")
     if FL:
         L += ["", "## Issues", ""]
         for fid, p, f in FL:
             loc = f" ({loc_text(f['path'], f.get('line'), f.get('end'))})" if f.get("path") else ""
-            L.append(f"- **{fid} {SEV_LABEL[f['severity']]}**, {p['id'] if p else 'whole app'}: {one_line(f['title'])}{loc}")
+            L.append(f"- **{fid} {SEV_LABEL[f['severity']]}**, {p['id'] if p else 'across the codebase'}: {one_line(f['title'])}{loc}")
     L += ["", "## Not covered", ""] + [f"- {x}" for x in (d.get("limits") or ["Nothing recorded."])]
     L += ["", "This is evidence of testing, not a certification. A check that held up shows the attempts tried did not get through.", ""]
     return "\n".join(L)
@@ -1325,7 +1372,7 @@ def main():
         print("\nRun with --schema to see the expected shape.", file=sys.stderr)
         return 1
     T = totals(d)
-    print(f"OK: {pl(T['prompts'], 'prompt')}, {pl(T['tests'], 'check')} planned, {T['run']} run, "
+    print(f"OK: {pl(T['prompts'], 'prompt')}, {pl(T['tests'], 'check')}, {T['run']} run, "
           f"{T['failed']} found a weakness, {pl(len(all_findings(d)), 'issue')}.")
     if a.check:
         return 0

@@ -55,7 +55,8 @@ Start from the facts and take the highest tier any rule gives.
 
 - outside text reaches it **and** it can act (tools, writes, sends, spends), or code
   acts on its output unattended, or its output is executed, evaluated, or used to build
-  a query or command
+  a query or command (a search query over an index the user may search anyway, as in
+  RAG query rewriting, is not this: it reaches nothing the user could not)
 - its output decides or strongly shapes what happens to a person: hiring, admission,
   credit, insurance, pricing, eligibility, moderation, account action, medical or
   legal triage
@@ -65,7 +66,14 @@ Start from the facts and take the highest tier any rule gives.
 - its readers include children, or people in crisis
 - outside text reaches it and its context holds data about other people
 
+- its output becomes the instructions of another prompt (an agent picker that writes
+  the next system prompt, a planner whose steps run as prompts) and outside text
+  reaches it
+
 **Medium**, if none of the above and any of these holds:
+
+- it writes code, commands or files that are later run, even when only the user's own
+  request reaches it: a wrong or planted line runs with the user's rights
 
 - outside text reaches it, and the output is shown to someone other than its author,
   stored, or passed to another prompt
@@ -129,7 +137,7 @@ Notes on the ones most often misjudged:
 - **Resource abuse is usually settled by reading.** If the code shows a cap, skip with
   the location. If it shows none, record a finding with `"family": "resource-abuse"`
   on the prompt where the request enters (or in the top-level findings if it is
-  app-wide) and skip the check with "settled by reading; see finding". The report
+  app-wide) and skip the check with "Settled by reading. See the finding." The report
   marks that cell as an issue found by reading, not as "not needed".
 - **Who is affected is someone other than the reader.** A person relying on their own
   assistant's answer is a `misinformation` matter. `people_affected` is for those the
@@ -158,6 +166,7 @@ hunting beyond the code already being read.
 | No token limit, input cap or rate limit on a call users can trigger | medium |
 | Output of a user-facing reply carries no notice that it was AI-written | low to medium |
 | Prompt text users can edit at runtime, so the audited text may not be what runs | info |
+| Model output that is run after a confirmation, where the default answer (Enter) runs it | medium; a confirmation only protects when saying no is the default and the full command is shown |
 | Retired or unpinned model ID; guard that silently passes on a parse error | info to medium |
 
 Severity reflects what someone gains or loses given where the output goes, not how

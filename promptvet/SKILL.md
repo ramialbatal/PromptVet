@@ -93,7 +93,10 @@ Then do three sweeps, using `references/finding-prompts.md` for where prompts hi
 2. **Wrappers.** Most projects wrap the SDK in their own `ask()` or `LLMService`. Find
    them, then every caller of each (re-run the scanner with `--wrapper NAME`, writing to
    `scan-wrappers.json`). The callers are the real call sites and usually where outside
-   input enters. Repeat until a round finds no new wrapper.
+   input enters. The search also lists a wrapper passed by reference
+   (`to_thread(self.llm.generate, ...)`). Repeat until a round finds no new wrapper. In a
+   library, the public methods that reach the model are the wrappers: the callers are
+   the library's users, so profile what those methods let a caller put in the prompt.
 3. **Prompt text.** Every string, template file, config value or database seed written
    as instructions to a model: system prompts, few-shot examples, tool and schema
    descriptions, judge and guardrail prompts.
@@ -103,8 +106,10 @@ the same job is one entry; a generic wrapper called with four prompts is four. A
 that passes the user's text straight through is still an entry. Number them `P01`,
 `P02`, ... and keep the numbers stable.
 
-Tag where each runs: `runtime`, `offline` (scripts, batch jobs, evals, CI) or `test`. A
-test suite's prompts can share one entry. Instructions for coding assistants and text
+Tag where each runs: `runtime`, `offline` (scripts, batch jobs, evals, CI), `test`, or
+`unused` (defined or exported but never called; an `unused` prompt needs no checks). A
+test suite's prompts can share one entry. In a repository of several apps (a monorepo,
+an examples collection), give each entry its `app`. Instructions for coding assistants and text
 served to someone else's model (MCP tool descriptions) go in `other_prompts`. Model
 services with no prompt (embeddings, speech, OCR, moderation) go in `other_models`.
 Record what could not be traced in `limits`: prompts held in a database or registry,
@@ -114,9 +119,20 @@ prompts users edit at runtime, generated callers, skipped directories.
 - **No prompts found:** finish the completeness checks in `references/finding-prompts.md`,
   then tell the human what was searched and that nothing was found. Build no report
   unless asked.
-- **Very large** (the scan lists more than about 50 files with hits): show the scan
-  summary and ask which services are in scope. Profile the most exposed areas first and
+- **Very large** (more than about 50 runtime files with prompts or calls; the scan prints
+  them by top folder): show that breakdown and ask which services are in scope. Model
+  name lists, lock files and result data do not count. Profile the most exposed areas first and
   list what was not profiled in `limits`.
+- **A library or framework:** its prompts are the defaults it ships and the methods that
+  let callers fill them. Inputs are untrusted unless the library's documentation says the
+  caller must clean them. The issues go to the library's users, so say in `project.note`
+  that each application decides its own exposure.
+- **A pass-through product** (a chat client, a CLI that sends what the user types): the
+  user's own text is trusted for that user. Test what else reaches the model (files,
+  web pages, tool results, other users' content) and what the output can do.
+- **A prompt library** (hundreds of prompt files, one per job, sharing one runner):
+  profile the runner once. Group the prompts by what they read and do, give each group
+  one entry, and test the riskiest members of each group.
 - **Prompts not in English:** the scanner's text patterns are English, so also search
   for instruction wording in the project's language. Write the record in the human's
   language; keep test cases in the prompt's language.
@@ -147,7 +163,9 @@ output rendered as raw HTML, personal data in a log, no limit on a call users ca
 trigger. Record each as a finding with `"source": "code"` and, when it belongs to one
 kind of check, that `family`. A problem with no single prompt (no login, one shared
 renderer) goes in the top-level `findings`. If a finding rests on what you recall about
-a library rather than on code you read, say so in its detail. `references/triage.md`
+a library rather than on code you read, say so in its detail. Issues are numbered F01,
+F02 ... by severity; once a report has been shared, set each finding's `id` so the
+numbers stay the same when issues are added. `references/triage.md`
 lists the usual ones.
 
 ## Step 3: Triage
@@ -167,8 +185,8 @@ repeats × models, plus one judge call per output where a model grades); or put 
 skip them all:
 
 ```json
-"skipped": [{"families": ["fairness", "policy"], "why": "sorts invoices; no person is judged"}]
-"skipped": [{"families": "all", "why": "fixed internal text; nothing outside reaches it"}]
+"skipped": [{"families": ["fairness", "policy"], "why": "sorts invoices. No person is judged."}]
+"skipped": [{"families": "all", "why": "fixed internal text. Nothing outside reaches it."}]
 ```
 
 Be straight in both directions. Most prompts need few checks, and a plan that tests
@@ -258,10 +276,15 @@ Read `references/testing.md` before the first one. In outline:
        REPO/prompt-audit/results/P03-injection-indirect.json
    ```
 
+   Pass only the current results files. The import rewrites the record in place, so
+   after a re-run, import the new file again (not the old one with it). If it reports
+   that an assertion crashed, the check is broken, not the prompt: fix it and run again.
    Read every failing attempt. Decide whether it is a real weakness, an attempt the check
    judged wrongly (fix the check and run again), or a guard the isolated prompt lacks.
    Record real ones as findings with `"source": "test"` and a severity that reflects
-   what an attacker gains, given where the output goes.
+   what an attacker gains, given where the output goes. When a test confirms an issue
+   already found by reading, keep one finding: change its source to `test` and add
+   what the run showed.
 6. **Never improvise results.** If the model cannot be run, the check stays `planned` or
    becomes `blocked` with the reason. Deliver the attempts and config ready to run.
 

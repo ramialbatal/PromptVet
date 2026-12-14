@@ -51,3 +51,20 @@ def is_error(r):
     if isinstance(fr, int) and not isinstance(fr, bool):
         return fr == 2
     return bool(r.get("error")) and not r.get("gradingResult")
+
+
+CRASH_SIGNS = ("SyntaxError", "ReferenceError", "TypeError", "Unexpected token", "is not defined",
+               "Custom function threw error", "Invalid or unexpected token", "Cannot read properties")
+
+
+def grader_crashed(r):
+    """True when the row failed because an assertion's own code threw, not because the answer was bad.
+
+    promptfoo reports a JavaScript assertion that throws as a failed row. Counting those as the
+    model's failures blames the prompt for a broken check.
+    """
+    if r.get("success"):
+        return False
+    gr = r.get("gradingResult") or {}
+    reasons = [str(gr.get("reason") or "")] + [str((c or {}).get("reason") or "") for c in (gr.get("componentResults") or [])]
+    return any(sign in x for x in reasons for sign in CRASH_SIGNS if "threw" in x or "Error" in x or "token" in x)

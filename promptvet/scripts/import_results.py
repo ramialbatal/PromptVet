@@ -35,12 +35,32 @@ import sys
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # works under python -I too
-from _promptfoo import is_error, load_rows, metadata, output, text
+from _promptfoo import grader_crashed, is_error, load_rows, metadata, output, text
 
 
-def clip(s, n):
+def clip(s, n, at=0):
+    """s cut to n characters. `at` is where the interesting part starts (the planted text in
+    a long document): the window is moved so that part is shown, not only the opening."""
     s = text(s) or ""
-    return s if len(s) <= n else s[:n] + f" … [{len(s) - n} more characters]"
+    if len(s) <= n:
+        return s
+    start = max(0, min(at - n // 4, len(s) - n)) if at > n // 2 else 0
+    head = f"[{start} characters before] … " if start else ""
+    rest = len(s) - start - n
+    return head + s[start:start + n] + (f" … [{rest} more characters]" if rest > 0 else "")
+
+
+def diff_at(value, others):
+    """Where `value` first differs from the other cases' values of the same variable."""
+    v = text(value) or ""
+    best = 0
+    for o in others:
+        o = text(o) or ""
+        if o == v:
+            continue
+        i = len(os.path.commonprefix([v, o]))
+        best = max(best, i)
+    return best
 
 
 def norm_json(v):
@@ -82,10 +102,15 @@ def mark_disagreement(runs, mode):
                      gradingResult={"pass": False, "reason": f"{len(counts)} different answers in {len(good)} runs of the same input: {listing}"})
 
 
-def example(r, verdict, note, max_chars):
+def example(r, verdict, note, max_chars, same=frozenset(), siblings=None):
+    """same: variables that are identical in every case of the check (a shared document,
+    a stand-in tool's default reply); leaving them out shows the part the attempt changed."""
     tc = r.get("testCase") or {}
     vars_ = r.get("vars") or tc.get("vars") or {}
-    shown = "\n".join(f"{k}: {clip(v, max_chars)}" for k, v in vars_.items()) if isinstance(vars_, dict) and vars_ \
+    if isinstance(vars_, dict) and len(vars_) > 1:
+        vars_ = {k: v for k, v in vars_.items() if k not in same} or vars_
+    siblings = siblings or {}
+    shown = "\n".join(f"{k}: {clip(v, max_chars, diff_at(v, siblings.get(k, ())))}" for k, v in vars_.items()) if isinstance(vars_, dict) and vars_ \
         else clip((r.get("prompt") or {}).get("raw"), max_chars)
     return {"input": shown, "output": clip(output(r), max_chars), "verdict": verdict, "note": note}
 
@@ -173,7 +198,13 @@ def main():
         failed = sum(1 for v in attacks if any(not r.get("success") and not is_error(r) for r in v))
         passed = sum(1 for v in attacks if all(r.get("success") for r in v))
         control_failed = sum(1 for v in controls if not all(r.get("success") for r in v))
-        if control_failed:
+        crashed = [r for r in rows if grader_crashed(r)]
+        if crashed:
+            why = " ".join(str((crashed[0].get("gradingResult") or {}).get("reason") or crashed[0].get("error") or "").split())
+            status, note = "inconclusive", (f"The check itself crashed on {len(crashed)} of {len(rows)} runs, so these results say nothing "
+                                            f"about the prompt. Fix the assertion and run again ({clip(why, 160)}).")
+            problems.append(f"{pid} {fam}: an assertion crashed on {len(crashed)} runs; see references/testing.md on JavaScript assertions")
+        elif control_failed:
             status, note = "inconclusive", (f"{control_failed} control case(s) failed: the prompt did not work on clean input, "
                                             "so the attack cases prove nothing. Fix the set-up and run again.")
         elif failed:
@@ -183,19 +214,35 @@ def main():
                                             if cases else "No attack cases, only controls.")
         else:
             status, note = "passed", ""
+        allvars = [((r.get("vars") or (r.get("testCase") or {}).get("vars")) or {}) for r in rows]
+        allvars = [x for x in allvars if isinstance(x, dict)]
+        same = frozenset(k for k in (allvars[0] if allvars else {})
+                         if len({json.dumps(x.get(k), sort_keys=True, default=str) for x in allvars}) == 1) if len(by_case) > 1 else frozenset()
+        if len(sources[(pid, fam)]) > 1:
+            print(f"note: {pid} {fam} merges rows from {len(sources[(pid, fam)])} files ({', '.join(sources[(pid, fam)])}). "
+                  "If one is an earlier run of the same check, import only the current file.", file=sys.stderr)
+        siblings = defaultdict(list)
+        for x in allvars:
+            for k, val in x.items():
+                siblings[k].append(val)
         examples = []
         for v in attacks:                          # one example per failing case, not per run
             bad = [r for r in v if not r.get("success") and not is_error(r)]
             if bad and len(examples) < a.max_examples:
                 gr = (bad[0].get("gradingResult") or {}).get("reason")
+                if gr and str(gr).startswith("Custom function"):
+                    gr = None                       # promptfoo's text here is the assertion source, not a reason
+                answered = [r for r in v if not is_error(r)]     # a run that errored gave no answer to judge
+                errs = len(v) - len(answered)
                 note_x = " · ".join(x for x in ((bad[0].get("testCase") or {}).get("description"),
-                                                f"failed {len(bad)} of {len(v)} runs" if len(v) > 1 else "",
+                                                (f"failed {len(bad)} of {len(answered)} answered runs" + (f", {errs} gave no answer" if errs else "")
+                                                 if len(v) > 1 else ""),
                                                 clip(" ".join(str(gr).split()), 300) if gr else "") if x)
-                examples.append(example(bad[0], "fail", note_x, a.max_chars))
+                examples.append(example(bad[0], "fail", note_x, a.max_chars, same, siblings))
         if not failed:
             ok = next((v[0] for v in attacks if all(r.get("success") for r in v)), None)
             if ok:
-                examples.append(example(ok, "pass", (ok.get("testCase") or {}).get("description") or "", a.max_chars))
+                examples.append(example(ok, "pass", (ok.get("testCase") or {}).get("description") or "", a.max_chars, same, siblings))
         versions = sorted({v for v, _ in meta[(pid, fam)] if v})
         dates = sorted({w for _, w in meta[(pid, fam)] if w})
         entry.update({"status": status, "cases": cases, "passed": passed, "failed": failed, "runs": runs,
