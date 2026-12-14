@@ -68,10 +68,9 @@ PromptVet has been tried on **50 popular open-source AI projects** in **10 progr
 languages** (Python, TypeScript, Go, Rust, Java, Kotlin, C#, PHP, Ruby and Swift), with
 prompts in **English, Chinese and Japanese**. Across all of them:
 
-- **615 prompts** found, 166 of them high risk
-- **139 checks** run on 25 projects: **93 found a weakness**, 46 held up
-- **428 issues** recorded, **83 of them critical or high**. 347 came from reading the code,
-  81 from the checks.
+- **615 prompts** found and rated; **166 are high risk**
+- **428 issues** recorded (**83 critical or high**): 347 from reading the code,
+  81 from testing on a model
 
 Every gap these audits showed in PromptVet itself was fixed, and all 50 projects were
 scanned again before release. **[See the full list of projects and totals](docs/results.md).**
