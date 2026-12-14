@@ -70,11 +70,10 @@ The checker warns when a field is over its length, has a sentence over 22 words,
 contains a semicolon or brackets. Treat a warning as "cut", not as "compress": drop the
 least important fact. Do not squeeze the same facts into fewer words.
 
-Dense, and within the old limits: *The match ignores only spaces and capitals. In the
-recorded log 2 of 32 answers, "technical." and "account.", would have gone to the
-general queue, and nothing counts or reports these falls.*
-Better: **An answer with a full stop is not recognised, and the ticket goes to the
-general queue. This happened in 2 of 32 recorded answers.**
+Dense: *The parser takes the first number it sees. In 3 of 40 sample invoices, the
+total read was the VAT figure, which sits above the total on that supplier's layout.*
+Better: **The invoice total is sometimes the tax amount. This happened in 3 of 40
+sample invoices.**
 
 ## Before and after
 
@@ -98,5 +97,6 @@ second invoice, added 5,000.00 to the total in 3 of 3 runs.**
 
 ## The spoken summary
 
-When you report to the human, the same rules hold. Lead with the count and the one or
-two findings that matter, in a few sentences. Offer the rest; do not recite it.
+When you report to the human, the same rules hold. Follow the summary order given in
+SKILL.md for steps 4 and 6, one short line per point. Lead with the issues that matter;
+offer the rest rather than reciting it.

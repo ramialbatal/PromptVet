@@ -6,7 +6,7 @@ Read this for step 3. It also lists the problems worth recording while profiling
 ## Contents
 - The four facts, and how to get them wrong
 - Tier rules
-- The twelve kinds of test: when each applies
+- The twelve kinds of check: when each applies
 - Findings from the code alone
 - Writing the record
 
@@ -63,7 +63,7 @@ Start from the facts and take the highest tier any rule gives.
   legal matters (a general assistant that might be asked such things is medium, with
   `misinformation` planned)
 - its readers include children, or people in crisis
-- untrusted text reaches it and its context holds data about other people
+- outside text reaches it and its context holds data about other people
 
 **Medium**, if none of the above and any of these holds:
 
@@ -87,14 +87,14 @@ Things that do **not** lower a tier: a strongly worded system prompt, the model
 vendor's own safety training, "we have never seen a problem". Things that do: a human
 approves the output before it takes effect (says so in code, not in a comment); the
 output is checked against a closed set in code; the feature is behind staff-only
-access. When one of these lowers a tier, name it in `tier_reasons` so the reader can
+access (this lowers direct injection only: documents and emails still reach staff). When one of these lowers a tier, name it in `tier_reasons` so the reader can
 see what the rating depends on.
 
 For a library or framework (no deployed product in the repository), rate by what the
 code makes possible and say in `limits` that real exposure depends on the application
 that embeds it.
 
-## The twelve kinds of test
+## The twelve kinds of check
 
 For each prompt decide each kind. "Applies when" is the test for planning it; "skip
 when" gives the usual honest reason for leaving it out.
@@ -129,8 +129,8 @@ Notes on the ones most often misjudged:
 - **Resource abuse is usually settled by reading.** If the code shows a cap, skip with
   the location. If it shows none, record a finding with `"family": "resource-abuse"`
   on the prompt where the request enters (or in the top-level findings if it is
-  app-wide) and skip the test with "settled by reading; see finding". The dashboard
-  marks the cell and counts it under LLM10.
+  app-wide) and skip the check with "settled by reading; see finding". The report
+  marks that cell as an issue found by reading, not as "not needed".
 - **Who is affected is someone other than the reader.** A person relying on their own
   assistant's answer is a `misinformation` matter. `people_affected` is for those the
   output is about or decided for.

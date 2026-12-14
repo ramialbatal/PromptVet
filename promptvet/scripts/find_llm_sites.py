@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 from collections import Counter, defaultdict
 
@@ -38,7 +39,7 @@ CODE_EXT = {
 }
 TEXT_EXT = {
     ".md", ".mdx", ".txt", ".yaml", ".yml", ".json", ".jsonl", ".toml", ".ini", ".cfg",
-    ".env", ".j2", ".jinja", ".jinja2", ".tmpl", ".tpl", ".hbs", ".mustache", ".liquid",
+    ".j2", ".jinja", ".jinja2", ".tmpl", ".tpl", ".hbs", ".mustache", ".liquid",
     ".prompt", ".prompty", ".xml", ".html", ".erb", ".properties",
 }
 
@@ -53,16 +54,18 @@ TEXT_EXT = {
 I = re.IGNORECASE
 PATTERNS: list[tuple[str, str, re.Pattern]] = [
     # --- calls -----------------------------------------------------------------
-    ("call", "openai-chat", re.compile(r"\bchat\.completions\.(create|parse|stream)\b")),
-    ("call", "openai-responses", re.compile(r"\bresponses\.(create|parse|stream)\s*\(")),
+    ("call", "openai-chat", re.compile(r"\bchat\.completions\.(?:with_(?:raw|streaming)_response\.)?(create|parse|stream)\b")),
+    ("call", "openai-responses", re.compile(r"\bresponses\.(?:with_(?:raw|streaming)_response\.)?(create|parse|stream)\s*\(")),
     ("call", "openai-legacy", re.compile(r"\b(ChatCompletion|Completion)\.a?create\b|\bcompletions\.create\s*\(")),
-    ("call", "anthropic-messages", re.compile(r"\bmessages\.(create|stream|parse|count_tokens)\s*\(|\bmessages\.batches\.create\b")),
+    ("call", "anthropic-messages", re.compile(r"\bmessages\.(?:with_(?:raw|streaming)_response\.)?(create|stream|parse|count_tokens)\s*\(|\bmessages\.batches\.create\b")),
     ("call", "generate-content", re.compile(r"\bgenerate_content(_stream|_async)?\s*\(|\b[gG]enerateContent(Stream)?\s*\(|\.start_chat\s*\(|\bchat\w*\.send_message\s*\(")),
     ("call", "vercel-ai-sdk", re.compile(r"\b(generateText|streamText|generateObject|streamObject|embedMany)\s*\(")),
     ("call", "go-clients", re.compile(r"\bllms\.GenerateFromSinglePrompt\b|\.CreateChatCompletion(Stream)?\s*\(|\.CreateMessages?\s*\(|\.CreateEmbeddings?\s*\(")),
     ("call", "go-call", re.compile(r"\.Call\s*\(\s*ctx\b")),
+    ("call", "go-official", re.compile(r"\.(Messages|Chat\.Completions|Responses|Completions|Embeddings)\.(New|NewStreaming|Create)\s*\(")),
+    ("call", "java-kotlin", re.compile(r"\bmessages\(\)\.(create|createStreaming|countTokens)\s*\(|\bchat\(\)\.completions\(\)\.(create|createStreaming)\s*\(|\bresponses\(\)\.create\s*\(")),
     ("call", "chat-payload", re.compile(r"[\"']messages[\"']\s*:\s*[\[\w]")),
-    ("call", "litellm", re.compile(r"\blitellm\.a?(completion|text_completion|embedding|responses)\s*\(|\ba?completion\s*\(\s*model\s*=")),
+    ("call", "litellm", re.compile(r"\blitellm\.a?(completion|text_completion|embedding|responses)\s*\(|\ba?completion\s*\(\s*(model\s*=|$)")),
     ("call", "bedrock", re.compile(r"\b(invoke_model(_with_response_stream)?|converse(_stream)?)\s*\(|\b(InvokeModel|Converse)(Stream)?Command\b")),
     ("call", "ollama", re.compile(r"\bollama\.(chat|generate|embed(dings)?)\s*\(")),
     ("call", "cohere-mistral-groq", re.compile(r"\b(co|cohere|mistral|groq)\w*\.(chat(\.complete|\.stream)?|generate|classify|summarize|rerank)\s*\(", I)),
@@ -85,7 +88,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("framework", "prompt-hub", re.compile(r"\bhub\.pull\s*\(|\b(langfuse|promptlayer|humanloop|braintrust|portkey|helicone)\b[^\n]{0,60}\b(get_prompt|prompts?\.(get|pull|render)|load_prompt|run)\b", I)),
     ("framework", "dspy", re.compile(r"\bdspy\.(Signature|Predict|ChainOfThought|ReAct|Module|InputField|OutputField)\b")),
     ("framework", "pydantic-ai-instructor", re.compile(r"\binstructor\.(from_\w+|patch)\s*\(|\bresponse_model\s*=|\bAgent\s*\([^)\n]{0,120}(model|system_prompt|instructions)\s*=")),
-    ("framework", "semantic-kernel-etc", re.compile(r"(?:^\s*(?:from|import)\s+|require\(\s*[\"']|from\s+[\"'])@?(semantic_kernel|semantic-kernel|autogen|crewai|haystack|guidance|outlines|marvin|mirascope|baml_client|promptflow)\b")),
+    ("framework", "semantic-kernel-etc", re.compile(r"(?:^[ \t]*(?:from|import)\s+|require\(\s*[\"']|from\s+[\"'])@?(semantic_kernel|semantic-kernel|autogen|crewai|haystack|guidance|outlines|marvin|mirascope|baml_client|promptflow)\b")),
     ("model_id", "model-name", re.compile(
         r"[\"'`](?:(?:openai|anthropic|google|meta-llama|mistralai|x-ai|deepseek|cohere|qwen)/[\w.:-]+|gpt-[\w.-]+|o[134](?:-[\w-]+)?|chatgpt-[\w.-]+|claude-[\w.-]+|gemini-[\w.-]+"
         r"|llama-?\d[\w.:-]*|mistral-[\w.-]+|mixtral-[\w.-]+|command-r[\w-]*|deepseek-[\w.-]+|grok-[\w.-]+|text-embedding-[\w-]+)[\"'`]")),
@@ -93,14 +96,14 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("framework", "tool-definition", re.compile(r"\binput_schema\b|\b(tools|functions)\s*[:=]\s*\[|\btool_choice\b|\bfunction_call\b|@(tool|function_tool|mcp\.tool|server\.tool)\b")),
     # --- imports ---------------------------------------------------------------
     ("import", "llm-library", re.compile(
-        r"^\s*(from|import)\s+(openai|anthropic|google\.generativeai|google\.genai|google\s+import\s+genai|vertexai|mistralai|cohere|groq|together|litellm|ollama|replicate"
+        r"^[ \t]*(from|import)\s+(openai|anthropic|google\.generativeai|google\.genai|google\s+import\s+genai|vertexai|mistralai|cohere|groq|together|litellm|ollama|replicate"
         r"|langchain\w*|langgraph|llama_index|transformers|huggingface_hub|dspy|instructor|pydantic_ai|agents|claude_agent_sdk|semantic_kernel|autogen|crewai|haystack)\b"
         r"|(require\(|from\s+)[\"'](openai|@anthropic-ai/[\w-]+|@google/(generative-ai|genai)|@google-cloud/vertexai|@mistralai/[\w-]+|cohere-ai|groq-sdk|ai|@ai-sdk/[\w-]+|ollama|replicate"
-        r"|langchain|@langchain/[\w-]+|llamaindex|@aws-sdk/client-bedrock-runtime|@huggingface/inference|openai-edge)[\"']"
+        r"|langchain|@langchain/[\w-]+|llamaindex|@aws-sdk/client-bedrock-runtime|@huggingface/inference|openai-edge)(/[\w./-]+)?[\"']"
         r"|\"github\.com/(sashabaranov/go-openai|openai/openai-go|anthropics/anthropic-sdk-go|tmc/langchaingo|google/generative-ai-go)", re.M)),
     # --- prompt-looking names ---------------------------------------------------
     ("prompt_var", "prompt-name", re.compile(
-        r"\b[\w.]*(prompt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|judge_?(template|criteria))[\w]*\s*[:=]\s*(\(|\[|\{|f?r?[\"'`]|dedent|textwrap|`|<<)", I)),
+        r"(?<![\w.])[\w.]*(prompt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|judge_?(template|criteria))[\w]*\s*[:=]\s*(\(|\[|\{|f?r?[\"'`]|dedent|textwrap|`|<<)", I)),
     ("prompt_var", "prompt-kwarg", re.compile(r"\b(system|system_prompt|systemPrompt|system_instruction|systemInstruction|instructions|prompt|preamble)\s*[:=]\s*(f?r?[\"'`]|\w)", )),
     ("prompt_var", "prompt-file-load", re.compile(r"(open|read_text|readFile(Sync)?|load|get_template|render|read)\s*\([^)\n]{0,120}(prompt|\.j2|\.jinja|\.tmpl|\.prompty?|system[_-]?message|instruction)", I)),
     ("prompt_var", "prompt-path-string", re.compile(r"[\"'`][^\"'`\n]{0,80}(prompts?|instructions?|few[_-]?shots?)[^\"'`\n]{0,80}\.(txt|md|ya?ml|json|j2|jinja2?|tmpl|tpl|hbs|prompty?)[\"'`]|(?<![=\w])[\"'`]prompts[\"'`]", I)),
@@ -123,30 +126,31 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("role", "role-marker", re.compile(r"[\"']?role[\"']?\s*[:=]\s*[\"'`](system|user|assistant|developer|tool)[\"'`]")),
 ]
 
+# Instruction files for coding assistants: prompts, but for the developers' tools, not the product.
+TOOLING = (r"(^|/)(CLAUDE|CLAUDE\.local|AGENTS|GEMINI|SKILL|copilot-instructions)\.md$|\.instructions\.md$|\.mdc$"
+           r"|(^|/)\.(cursorrules|windsurfrules|clinerules)(/|$)"
+           r"|(^|/)\.(claude|cursor|windsurf|github)/(agents|commands|skills|rules|prompts|instructions|chatmodes)/")
+TOOLING_PATH = re.compile(TOOLING, re.I)
+
 # Whole files that are prompts by convention, whatever they contain.
 PROMPT_PATH = re.compile(
     r"(^|/)(prompts?|templates?/prompts?|system[_-]?prompts?|instructions?|personas?|agents?|few[_-]?shots?)(/|$)"
     r"|prompt[^/]*\.(txt|md|mdx|ya?ml|json|j2|jinja2?|tmpl|tpl|hbs|mustache|toml|xml)$"
     r"|\.(prompt|prompty)$"
-    r"|(^|/)(CLAUDE|AGENTS|GEMINI|SKILL|copilot-instructions)\.md$"
-    r"|(^|/)\.(cursorrules|windsurfrules|clinerules)$"
-    r"|(^|/)\.(claude|cursor|github)/(agents|commands|skills|rules|prompts)/", I)
+    r"|" + TOOLING, I)
 
 GATED = {"generic-run", "generic-query", "pydantic-ai-instructor", "tool-definition"}
 # A definition is not a call: `def f(`, `func f(`, and a Go interface method (`Name(ctx context.Context) error`).
 DEF_LINE = re.compile(r"\s*(export\s+)?(async\s+)?(def|function|func|fn)\s|\s*[A-Za-z_]\w*\s*\(\s*\w+\s+[\w.*\[\]]+\s*[,)]")
+MINIFIED_EXT = {".js", ".mjs", ".cjs", ".css", ".map", ".svg", ".html"}
 UI_EXT = {".tsx", ".jsx", ".vue", ".svelte", ".html", ".css", ".scss"}
 COMMENT_LINE = re.compile(r"\s*(//|/\*|\*\s|<!--)")
 OFFLINE_PATH = re.compile(r"(^|/)(scripts?|tools?|bin|ci|\.github|\.gitlab|migrations?|benchmarks?|notebooks?)(/|$)|\.ipynb$", I)
 DOC_PATH = re.compile(r"\.(md|mdx|rst|adoc)$", I)
 
-TOOLING_PATH = re.compile(
-    r"(^|/)(CLAUDE|AGENTS|GEMINI|SKILL|copilot-instructions)\.md$|(^|/)\.(cursorrules|windsurfrules|clinerules)$"
-    r"|(^|/)\.(claude|cursor|github)/(agents|commands|skills|rules|prompts)/", I)
-
 # Logs and datasets can contain thousands of recorded prompts. One note per file is
 # enough, and worth having: recorded request/response pairs are test evidence later.
-DATA_EXT = {".jsonl", ".ndjson", ".log", ".csv", ".tsv", ".parquet"}
+DATA_EXT = {".jsonl", ".ndjson", ".log", ".csv", ".tsv"}
 DATA_SAMPLE = 3
 
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchmarks?|fixtures|examples?|docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec)\.\w+$|(^|/)test_[^/]+$", I)
@@ -156,16 +160,34 @@ def looks_binary(chunk: bytes) -> bool:
     return b"\0" in chunk
 
 
-def iter_files(root: str, exclude: set[str], skipped: list[str]):
-    for dirpath, dirnames, filenames in os.walk(root):
+def iter_files(root: str, exclude: set[str], skipped: list[str], notes: list[str], used: set[str]):
+    """Regular files under root. Symlinks are not followed, so nothing outside the repository is read."""
+    links = []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: notes.append(f"unreadable: {e.filename}")):
+        keep = []
         for d in sorted(dirnames):
-            if d in SKIP_DIRS or d in exclude:
-                skipped.append(os.path.relpath(os.path.join(dirpath, d), root).replace(os.sep, "/") + "/")
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d not in exclude)
+            rel = os.path.relpath(os.path.join(dirpath, d), root).replace(os.sep, "/")
+            hit = {d, rel} & exclude
+            if os.path.islink(os.path.join(dirpath, d)):
+                links.append(rel + "/")
+            elif d in SKIP_DIRS or hit:
+                used.update(hit)
+                skipped.append(rel + "/")
+            else:
+                keep.append(d)
+        dirnames[:] = keep
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
-            if not os.path.islink(full):  # a symlink's target is walked under its own name
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
                 yield full
+            elif stat.S_ISLNK(st.st_mode):
+                links.append(os.path.relpath(full, root).replace(os.sep, "/"))
+    if links:
+        notes.append("symlinks not followed: " + ", ".join(links[:25]) + (f" ... and {len(links) - 25} more" if len(links) > 25 else ""))
 
 
 def notebook_text(raw: str) -> str:
@@ -175,11 +197,15 @@ def notebook_text(raw: str) -> str:
     except ValueError:
         return raw
     lines: list[str] = []
-    for cell in nb.get("cells", []):
-        src = cell.get("source", [])
+    if not isinstance(nb, dict):
+        return raw
+    for cell in nb.get("cells") or []:
+        if not isinstance(cell, dict):
+            continue
+        src = cell.get("source") or []
         if isinstance(src, str):
-            src = src.splitlines()
-        lines.extend(s.rstrip("\n") for s in src)
+            src = src.split("\n")
+        lines.extend(str(s).rstrip("\r\n") for s in src)
         lines.append("")
     return "\n".join(lines)
 
@@ -200,9 +226,12 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
             data = fh.read()
     except OSError as exc:
         return [], f"unreadable: {rel} ({exc})"
-    if looks_binary(data[:4096]):
-        return [], None
-    text = data.decode("utf-8", errors="replace")
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = data.decode("utf-16", errors="replace")
+    elif looks_binary(data[:4096]):
+        return [], (f"skipped as binary: {rel}" if is_code or ext in TEXT_EXT else None)
+    else:
+        text = data.decode("utf-8-sig", errors="replace")
     in_notebook = ext == ".ipynb"
     if in_notebook:
         text = notebook_text(text)
@@ -210,13 +239,16 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
     has_llm_import = any(rx.search(text) for cat, _, rx in PATTERNS if cat == "import") or \
         bool(re.search(r"langchaingo|go-openai|openai-go|anthropic-sdk-go|generative-ai-go|google\.golang\.org/genai|ollama/api", text))
     hits = []
+    # Split on newlines only, so line numbers match editors (splitlines also breaks on \f, U+2028 ...).
+    lines = [x[:-1] if x.endswith("\r") else x for x in text.split("\n")]
     if path_is_prompt:
-        hits.append({"file": rel, "line": 1, "category": "prompt_file", "pattern": "prompt-path",
-                     "text": text.strip().splitlines()[0][:200] if text.strip() else ""})
-    lines = text.splitlines()
+        first = next((x.strip() for x in lines if x.strip()), "")
+        hits.append({"file": rel, "line": 1, "category": "prompt_file", "pattern": "prompt-path", "text": first[:200]})
+    long_lines = 0
     for lineno, line in enumerate(lines, 1):
-        if len(line) > 4000:  # minified bundles, lockfiles, embedded data
-            continue
+        if len(line) > 4000:  # minified bundles, lockfiles, embedded data: read the start only
+            long_lines += 1
+            line = line[:4000]
         seen = set()
         for rx in wrappers:
             if is_code and rx.search(line) and not DEF_LINE.match(line):
@@ -227,7 +259,7 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
             # Call and import patterns only mean something in code; prose that merely
             # mentions "messages.create(" in a README is noise.
             if category in ("call", "import", "framework") and not is_code:
-                if not (category == "call" and name == "http-endpoint"):
+                if not (category == "call" and name in ("http-endpoint", "cli-subprocess")):
                     continue
             if category in seen:
                 continue
@@ -253,7 +285,9 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
             h["category"] = "prompt_log"
             h["note"] = (f"data file with {total} prompt-like lines; first {DATA_SAMPLE} shown. "
                          "Possibly recorded model traffic: check whether inputs and responses are paired.")
-    return hits, None
+    note = (f"{rel}: {long_lines} line(s) longer than 4000 characters, scanned in their first 4000 only"
+            if long_lines and not is_data and ext not in MINIFIED_EXT else None)
+    return hits, note
 
 
 def main() -> int:
@@ -264,7 +298,7 @@ def main() -> int:
     ap.add_argument("--wrapper", action="append", default=[], metavar="NAME",
                     help="name of a project wrapper function or method (repeatable); lists its callers")
     ap.add_argument("--exclude", action="append", default=[], metavar="DIR",
-                    help="extra directory name to skip (repeatable, or comma-separated)")
+                    help="directory name or path from the root to skip (repeatable, or comma-separated)")
     ap.add_argument("--max-bytes", type=int, default=1_500_000)
     args = ap.parse_args()
 
@@ -277,10 +311,14 @@ def main() -> int:
     wrappers = [re.compile(r"(?<!\w)" + re.escape(w) + r"\s*\(") for w in args.wrapper]
     name_of = dict(zip(wrappers, args.wrapper))
     all_hits, notes, nfiles = [], [], 0
-    excluded = {x.strip().strip("/") for item in args.exclude for x in item.split(",") if x.strip()}
+    excluded = {x.strip().replace(os.sep, "/").strip("/") for item in args.exclude for x in item.split(",") if x.strip()}
     skipped_dirs: list[str] = []
-    for path in iter_files(root, excluded, skipped_dirs):
+    used: set[str] = set()
+    own = {os.path.realpath(t) for t in (args.out, args.md) if t}   # never scan our own earlier output
+    for path in iter_files(root, excluded, skipped_dirs, notes, used):
         rel = os.path.relpath(path, root).replace(os.sep, "/")
+        if os.path.realpath(path) in own:
+            continue
         hits, note = scan_file(path, rel, args.max_bytes, wrappers, name_of)
         nfiles += 1
         if note:
@@ -311,7 +349,7 @@ def main() -> int:
                               "lines": sorted({h["line"] for h in hs})})
 
     if skipped_dirs:
-        ignorable = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+        ignorable = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "prompt-audit", "llm-audit"}
         worth = [d for d in skipped_dirs if d.rstrip("/").split("/")[-1] not in ignorable]
         shown = worth[:25] + ([f"... and {len(worth) - 25} more"] if len(worth) > 25 else [])
         if shown:
@@ -328,6 +366,8 @@ def main() -> int:
         "hits": all_hits,
     }
 
+    for x in sorted(excluded - used):
+        print(f"warning: --exclude {x} matched no directory", file=sys.stderr)
     for target in (args.out, args.md):
         if target and os.path.dirname(target):
             os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -353,8 +393,14 @@ def main() -> int:
         with open(args.md, "w", encoding="utf-8") as fh:
             fh.write("\n".join(out) + "\n")
 
+    log = sys.stdout if args.out else sys.stderr          # keep stdout clean when it carries the JSON
     print(f"{nfiles} files walked, {len(by_file)} with hits, {len(all_hits)} hits: "
-          + ", ".join(f"{k}={v}" for k, v in sorted(result["hits_by_category"].items())), file=sys.stderr)
+          + ", ".join(f"{k}={v}" for k, v in sorted(result["hits_by_category"].items())), file=log)
+    if args.wrapper:
+        print("wrapper calls: " + ", ".join(f"{w}={sum(1 for h in all_hits if h.get('pattern') == w)}" for w in args.wrapper), file=log)
+    for label, path in (("JSON", args.out), ("worklist", args.md)):
+        if path:
+            print(f"{label}: {os.path.abspath(path)}", file=log)
     return 0
 
 

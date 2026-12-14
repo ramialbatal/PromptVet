@@ -11,6 +11,7 @@ current text of anything they cite.
 - NIST AI RMF and its generative AI profile
 - ISO/IEC 42001
 - EU AI Act
+- SOC 2
 - Wording for customer answers
 
 ## What this audit can and cannot evidence
@@ -83,15 +84,28 @@ anything.
   employment and worker management, education and vocational training, access to
   essential private or public services (including credit scoring and insurance
   pricing), law enforcement, migration and border control, administration of justice,
-  biometrics, or safety components of critical infrastructure, say so in a finding at
+  biometrics, democratic processes, or safety components of critical infrastructure,
+  say so in a finding at
   `info` severity: "use may fall in a high-risk area under the EU AI Act; needs legal
   review". High-risk systems carry obligations (risk management, data governance,
   logging, human oversight, accuracy and robustness) that go well beyond prompt tests.
 - **Transparency.** People should be told when they are talking to an AI system, and
   AI-generated content of some kinds should be marked. If a user-facing prompt's
   output goes out with no such notice, record it as a code finding.
+- **Prohibited practices.** Emotion recognition at work or in education, social
+  scoring, and manipulative or exploitative techniques: if a prompt appears to do any
+  of these, flag it at `high` for legal review.
 - **General-purpose model providers** have their own obligations; those sit with the
   provider, and are outside this audit.
+
+Timing, as last checked: prohibitions applied from February 2025, general-purpose model
+duties from August 2025, and most transparency duties from August 2026. High-risk dates
+were under revision in late 2025, so check the current text before quoting any date.
+
+## SOC 2
+
+SOC 2 has no AI-specific criteria. This record can support risk assessment (CC3),
+monitoring and change testing (CC7, CC8) as evidence, if the auditor accepts it.
 
 ## Wording for customer answers
 

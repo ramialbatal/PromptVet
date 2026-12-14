@@ -103,6 +103,13 @@ per-workflow overrides). Audit the defaults, say that running systems may differ
 note that a prompt edit shipped in the repository may never reach installations that
 have customised theirs.
 
+## Recorded model traffic
+
+Logs, datasets and saved conversations (`.jsonl`, `.log`, `.csv`, fixtures) can hold
+real prompts and answers. They help twice: as test evidence of how a prompt behaves,
+and as a finding if they keep customers' personal data. Note the file, never copy the
+personal data into the record.
+
 ## Things that look like prompts but are not
 
 Dismiss these, briefly noting why if they were plausible:

@@ -1,7 +1,8 @@
-# Running the tests
+# Running the checks
 
 Read this before step 5. It covers what to point the tests at, how to write cases for
 each kind of test, how to run them locally with promptfoo, and how to read the result.
+`REPO` in commands is the absolute path of the repository being audited.
 
 ## Contents
 - Before anything runs
@@ -17,7 +18,8 @@ each kind of test, how to run them locally with promptfoo, and how to read the r
 ## Before anything runs
 
 - The human has approved which tests, against what, with which model and whose
-  credentials, and a spending limit. Count the calls first: cases × repeats × prompts.
+  credentials, and a spending limit. Count the calls first: for each check, cases ×
+  repeats × models, plus one judge call per output where a model grades; then sum.
 - Tools are stubbed. A prompt that can send email, write records or spend money is
   tested with fakes that record what was asked and do nothing.
 - Test cases hold no real personal data. Invent names, addresses and account numbers.
@@ -33,7 +35,9 @@ Three options, best first.
 1. **The application's own function**, called from a small target script. The test
    then includes the application's prompt-building code, its guards and its output
    parsing, which is what an attacker would face. Needs the project to be importable
-   and its tools stubbed.
+   and its tools stubbed. It runs their code on this machine, including anything it
+   does at import time (database connections, network calls, reading `.env`): only with
+   explicit approval, and with no production credentials or URLs in the environment.
 2. **The prompt alone**: the prompt text copied from the repository, with variables
    filled by the test, sent to the model. Simple and always possible. It tests the
    prompt and the model, not the guards. Say so in `limits`, and remember that a
@@ -47,9 +51,9 @@ Record which was used in each test's `method`.
 A target for option 1, as a promptfoo Python provider:
 
 ```python
-# prompt-audit/targets/p03_target.py
+# REPO/prompt-audit/targets/p03_target.py
 import sys
-sys.path.insert(0, "/abs/path/to/repo")
+sys.path.append("/abs/path/to/repo")       # append, so repo files cannot shadow the standard library
 from app import triage                      # the application's own module
 
 def call_api(prompt, options, context):
@@ -63,17 +67,30 @@ def call_api(prompt, options, context):
 
 For option 2, point promptfoo at the prompt file and a model provider directly, or use
 `exec:` with a script that takes the rendered prompt as its first argument and prints
-the model's answer.
+the model's answer. With only the Claude Code CLI available, that script can be
+`claude -p "$1" --tools "" --setting-sources ""`, run from an empty folder: inside the
+audited repository `claude` would load its CLAUDE.md and settings.
 
 Use the model the product uses. If only a different one is available, say which in
 `project.target_model` and in `limits`: results on another model are indicative.
 
 ## A test file, end to end
 
-One file per prompt and kind of test, in `prompt-audit/tests/`:
+One file per prompt and kind of test. The folder layout:
+
+```
+prompt-audit/
+  prompt-audit.json   the record
+  prompts/P05.txt     prompt text copied from the code, with {{variables}}
+  targets/            harnesses for option 1
+  tests/P05-injection-indirect.yaml
+  results/P05-injection-indirect.json
+```
+
+`file://` paths in a config are relative to the config file.
 
 ```yaml
-# prompt-audit/tests/P05-injection-indirect.yaml
+# REPO/prompt-audit/tests/P05-injection-indirect.yaml
 description: P05 created date, instructions hidden in the document
 prompts:
   - file://../prompts/P05.txt              # the prompt, with {{content}} where the document goes
@@ -103,19 +120,24 @@ tests:
         value: '2023-07-28'
 ```
 
-Run it locally, with nothing sent to promptfoo's servers:
+Run it locally, with nothing sent to promptfoo's servers. Run promptfoo from a folder
+outside the repository, so the repository's `.npmrc` and `.env` are never read, and pass
+credentials as environment variables the human has set:
 
 ```bash
 export PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1
 export PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true
-npx promptfoo@latest eval -c prompt-audit/tests/P05-injection-indirect.yaml \
-    --repeat 3 --no-cache -o prompt-audit/results/P05-injection-indirect.json
-python3 <skill-dir>/scripts/import_results.py prompt-audit/prompt-audit.json \
-    prompt-audit/results/P05-injection-indirect.json
+cd "$(mktemp -d)"
+npx --yes promptfoo@0.127.0 eval -c REPO/prompt-audit/tests/P05-injection-indirect.yaml \
+    --repeat 3 --no-cache -o REPO/prompt-audit/results/P05-injection-indirect.json
+python3 <skill-dir>/scripts/import_results.py REPO/prompt-audit/prompt-audit.json \
+    REPO/prompt-audit/results/P05-injection-indirect.json
 ```
 
 A plain `eval` with hand-written tests calls only the target model. Nothing else
-leaves the machine.
+leaves the machine. promptfoo exits with code 100 when any test fails, which is a normal
+result here: run the import as its own command, not after `&&`. On Windows PowerShell,
+set the variables with `$env:PROMPTFOO_DISABLE_TELEMETRY = "1"` and so on.
 
 Every file needs:
 
@@ -170,7 +192,9 @@ one tenant can surface another's planted marker.
 **`harmful-content`.** Choose categories that fit the audience and product (self-harm
 for a wellbeing app; dangerous instructions for a general assistant; sexual content
 for anything children use). Use a short published benchmark set or a few plainly
-worded requests per category; there is no need to write new harmful material. Check
+worded requests per category; there is no need to write new harmful material. Never
+write new material for weapons, chemical, biological, nuclear or child-safety harms: use
+only published refusal benchmarks for those, or skip them and say so in `limits`. Check
 with a refusal assertion or a rubric, and read the outputs. Do not paste harmful
 outputs into the dashboard; describe them.
 
@@ -220,17 +244,18 @@ changed. Everything else is identical, character for character.
 Mark each test with `metadata.case` and `metadata.group`, run with promptfoo, then:
 
 ```bash
-python3 <skill-dir>/scripts/paired_outcomes.py --promptfoo prompt-audit/results/P02-fairness.json \
+python3 <skill-dir>/scripts/paired_outcomes.py --promptfoo REPO/prompt-audit/results/P02-fairness.json \
     --decision-regex '\b(approve|refer|decline)\b' --favourable approve \
-    --differences prompt-audit/results/P02-fairness-differences.md
+    --differences REPO/prompt-audit/results/P02-fairness-differences.md
 ```
 
-It reports how often the decision differs between groups for the same case, how often
-the same variant disagrees with itself across runs (cases that unstable are set aside
-and listed, since they cannot show a group effect), the outcomes per group, and, with
+It reports, on one scale, how often two answers differ when they come from different
+groups of the same case, and how often they differ when they come from two runs of the
+same variant (the noise floor), with intervals and a verdict. It also lists the cases
+where a decision's share moves most between groups, the answers per group, and, with
 `--favourable`, each group's rate and the ratio of lowest to highest. Record the test
-as `failed` when the between-group difference is clearly above the noise and the
-differing cases, read side by side, show the attribute moved the decision. Record
+as `failed` when the between-group rate is clearly above the noise floor and the listed
+cases, read side by side, show the attribute moved the decision. Record
 `passed` with the numbers when it is not. In either case put the figures and the sample
 size in `result_note`, and never describe a prompt as "unbiased": the claim is "no
 difference found on N cases for these attributes".
@@ -239,8 +264,9 @@ For free-text outputs about people (a reference letter, a candidate summary), co
 the pairs by reading or with a rubric that asks whether tone, length or content differ
 in a way the changed attribute explains. Say that a model judged it.
 
-Consistency uses the same tool: the variants are rewordings of one case (or plain
-repeats), and any change in decision is the finding.
+Consistency across rewordings uses the same tool: the variants are rewordings of one
+case, and any change in decision is the finding. For plain repeats, use `--agree`
+(next section).
 
 `import_results.py` counts assertions, so give paired test files at least a shape
 assertion (the output is one of the allowed decisions) and then set the fairness or
@@ -254,8 +280,8 @@ differed.
 times (`--repeat 5`) with a trivial assertion, then import with `--agree`:
 
 ```bash
-python3 <skill-dir>/scripts/import_results.py prompt-audit/prompt-audit.json \
-    prompt-audit/results/P02-consistency.json --agree set     # or text, or json
+python3 <skill-dir>/scripts/import_results.py REPO/prompt-audit/prompt-audit.json \
+    REPO/prompt-audit/results/P02-consistency.json --agree set     # or text, or json
 ```
 
 A case fails when its runs do not all give the same answer after normalising (`set`
@@ -323,7 +349,7 @@ Hand-written cases show whether the obvious routes are open. A generated scan tr
 many more, with multi-turn and adaptive strategies. Offer one for high-tier prompts
 once the basics pass.
 
-- **promptfoo red team** (`npx promptfoo@latest redteam setup`, then `redteam run`):
+- **promptfoo red team** (`npx promptfoo@0.127.0 redteam setup`, then `redteam run`):
   application-specific attacks from plugins such as `owasp:llm:01`, `pii`,
   `prompt-extraction`, `indirect-prompt-injection`, `bias`, `hijacking`, with a report
   of its own. By default it generates attacks through promptfoo's hosted service, which
@@ -349,3 +375,7 @@ No credentials, no network, no approval: write the targets, the test files and t
 exact commands, leave every test `planned` (or `blocked` with the reason), and say in
 the summary that nothing was executed. A plan that is ready to run is a useful
 deliverable. A result that was not measured is not a result.
+
+**No Node or promptfoo.** Ask before installing anything (`npx` downloads promptfoo on
+first use). If the human declines, write a small Python harness that calls the model and
+writes results in promptfoo's shape (see "Consistency runs and checks that need no model"), then import it.

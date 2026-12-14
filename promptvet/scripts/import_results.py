@@ -19,6 +19,9 @@ the test was run is never lost.
 
 A test case marked `metadata.control: true` is a clean input that must still work. If a
 control fails, the run says nothing about attacks, and the status becomes "inconclusive".
+Controls are not counted in the cases.
+
+Rows for the same (prompt, family) from several files are merged into one result.
 
 Standard library only. Writes only the audit file (and nothing with --dry-run).
 """
@@ -27,70 +30,63 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
+
+from _promptfoo import is_error, load_rows, metadata, output, text
 
 
 def clip(s, n):
-    s = "" if s is None else (s if isinstance(s, str) else json.dumps(s, ensure_ascii=False))
+    s = text(s) or ""
     return s if len(s) <= n else s[:n] + f" … [{len(s) - n} more characters]"
 
 
-def is_error(r):
-    """True when the case produced no gradable answer (provider or set-up error).
-
-    promptfoo marks rows with failureReason: 0 none, 1 an assertion failed, 2 error.
-    A failed assertion also fills `error` with the reason, so that field alone is no guide.
-    """
-    if r.get("success"):
-        return False
-    fr = r.get("failureReason")
-    if isinstance(fr, int):
-        return fr == 2
-    return bool(r.get("error")) and not r.get("gradingResult")
+def norm_json(v):
+    """JSON with key order, list order, letter case and spacing inside strings ignored."""
+    if isinstance(v, dict):
+        return {str(k).casefold(): norm_json(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return sorted((norm_json(x) for x in v), key=lambda x: json.dumps(x, sort_keys=True))
+    return " ".join(v.split()).casefold() if isinstance(v, str) else v
 
 
-def canon(output, mode):
+def canon(out, mode):
     """The form of an answer used to decide whether two runs agree."""
-    t = "" if output is None else (output if isinstance(output, str) else json.dumps(output, ensure_ascii=False))
-    t = t.strip()
+    t = (out or "").strip()
     if mode == "json":
-        body = t
-        if body.startswith("```"):
-            body = body.strip("`").strip()
-            if body[:4].lower() == "json":
-                body = body[4:]
+        m = re.search(r"```(?:json)?\s*(.*?)```", t, re.S | re.I)
         try:
-            v = json.loads(body)
-            norm = lambda x: "".join(str(x).split()).casefold()
-            if isinstance(v, list):
-                return json.dumps(sorted(json.dumps({norm(k): norm(val) for k, val in o.items()} if isinstance(o, dict) else norm(o), sort_keys=True) for o in v))
-            return json.dumps(v, sort_keys=True)
-        except Exception:
+            return json.dumps(norm_json(json.loads(m.group(1) if m else t)), sort_keys=True)
+        except ValueError:
             pass
     if mode == "set":
         return ", ".join(sorted({x.strip().casefold() for x in t.split(",") if x.strip()}))
     return " ".join(t.casefold().split()).strip(" .\"'")
 
 
-def mark_disagreement(by_case, mode):
-    """For --agree: runs whose answer differs from the case's most common answer are marked failed."""
-    for v in by_case.values():
-        answers = [canon((r.get("response") or {}).get("output"), mode) for r, _ in v]
-        if any(is_error(r) for r, _ in v):
-            continue
-        counts = defaultdict(int)
-        for x in answers:
-            counts[x] += 1
-        if len(counts) < 2:
-            continue
-        usual = max(counts, key=lambda k: counts[k])
-        listing = " | ".join(f"{clip(k, 70)} ({n}x)" for k, n in sorted(counts.items(), key=lambda kv: -kv[1]))
-        for (r, _), x in zip(v, answers):
-            if x != usual:
-                r["success"] = False
-                r["failureReason"] = 1
-                r["gradingResult"] = {"pass": False, "reason": f"{len(counts)} different answers in {len(v)} runs of the same input: {listing}"}
+def mark_disagreement(runs, mode):
+    """For --agree: runs whose answer differs from the case's most common answer are marked failed.
+    Runs that ended in an error are left out of the comparison."""
+    good = [r for r in runs if not is_error(r)]
+    answers = [canon(output(r), mode) for r in good]
+    counts = Counter(answers)
+    if len(counts) < 2:
+        return
+    usual = counts.most_common(1)[0][0]
+    listing = " | ".join(f"{clip(k, 70)} ({n}x)" for k, n in counts.most_common())
+    for r, x in zip(good, answers):
+        if x != usual:
+            r.update(success=False, failureReason=1,
+                     gradingResult={"pass": False, "reason": f"{len(counts)} different answers in {len(good)} runs of the same input: {listing}"})
+
+
+def example(r, verdict, note, max_chars):
+    tc = r.get("testCase") or {}
+    vars_ = r.get("vars") or tc.get("vars") or {}
+    shown = "\n".join(f"{k}: {clip(v, max_chars)}" for k, v in vars_.items()) if isinstance(vars_, dict) and vars_ \
+        else clip((r.get("prompt") or {}).get("raw"), max_chars)
+    return {"input": shown, "output": clip(output(r), max_chars), "verdict": verdict, "note": note}
 
 
 def main():
@@ -104,122 +100,131 @@ def main():
     ap.add_argument("--agree", choices=["text", "set", "json"],
                     help="consistency runs (--repeat N with no right answer): a case fails when its repeated runs give "
                          "different answers. text: compare the reply; set: compare a comma-separated list ignoring order; "
-                         "json: compare parsed JSON ignoring order and spacing")
+                         "json: compare parsed JSON ignoring key and list order, case and spacing")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
-    with open(a.audit, encoding="utf-8") as fh:
-        audit = json.load(fh)
-    by_id = {p["id"]: p for p in audit.get("prompts", [])}
+    try:
+        with open(a.audit, encoding="utf-8") as fh:
+            audit = json.load(fh)
+    except (OSError, ValueError) as ex:
+        print(f"Cannot read {a.audit}: {ex}", file=sys.stderr)
+        return 2
+    by_id = {p.get("id"): p for p in audit.get("prompts") or [] if isinstance(p, dict)}
     audit_dir = os.path.dirname(os.path.abspath(a.audit))
     problems = []
 
+    # Rows from every file are grouped first, so one (prompt, family) split across files is one result.
+    groups = defaultdict(list)                 # (pid, fam) -> rows
+    sources = defaultdict(list)                # (pid, fam) -> evidence paths
+    meta = defaultdict(set)                    # (pid, fam) -> {(version, date)}
     for path in a.results:
-        with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh)
-        rows = (doc.get("results") or {}).get("results")
-        if not isinstance(rows, list):
-            print(f"{path}: no results.results list; is this a promptfoo JSON output file?", file=sys.stderr)
+        try:
+            rows, version, when = load_rows(path)
+        except ValueError as ex:
+            print(ex, file=sys.stderr)
             return 2
-        version = (doc.get("metadata") or {}).get("promptfooVersion") or ""
-        when = ((doc.get("results") or {}).get("timestamp") or "")[:10]
-        groups = defaultdict(list)
-        for r in rows:
-            md = r.get("metadata") or (r.get("testCase") or {}).get("metadata") or {}
-            pid = a.prompt or md.get("promptId")
-            fam = a.family or md.get("family")
-            if not pid or not fam:
-                problems.append(f"{path}: a row has no promptId/family in its metadata (test: {clip((r.get('testCase') or {}).get('description'), 60)!r}); "
-                                "set defaultTest.metadata or pass --prompt and --family")
-                continue
-            groups[(pid, fam)].append((r, md))
         rel = os.path.relpath(os.path.abspath(path), os.path.dirname(audit_dir)).replace(os.sep, "/")
-        for (pid, fam), items in sorted(groups.items()):
-            p = by_id.get(pid)
-            if not p:
-                problems.append(f"{path}: prompt {pid} is not in the audit file")
+        unlabelled = 0
+        for r in rows:
+            md = metadata(r)
+            key = (a.prompt or md.get("promptId"), a.family or md.get("family"))
+            if not all(key):
+                unlabelled += 1
                 continue
-            entry = next((t for t in p.get("tests") or [] if t.get("family") == fam), None)
-            if not entry:
-                problems.append(f"{path}: {pid} has no planned test for \"{fam}\". Add it to the prompt's tests (with why) first.")
-                continue
-            # With --repeat N each test case appears N times. A case counts once, and it
-            # fails if any of its runs failed: one success in three tries is not a pass.
-            by_case = defaultdict(list)
-            for r, md in items:
-                tc = r.get("testCase") or {}
-                key = json.dumps([tc.get("description"), tc.get("vars") or r.get("vars")], sort_keys=True, default=str)
-                by_case[key].append((r, md))
-            if a.agree:
-                mark_disagreement(by_case, a.agree)
-            cases = len(by_case)
-            runs = max(len(v) for v in by_case.values())
-            errors = sum(1 for v in by_case.values() if all(is_error(r) for r, _ in v))
-            failed = sum(1 for v in by_case.values() if any(not r.get("success") and not is_error(r) for r, _ in v))
-            passed = sum(1 for v in by_case.values() if all(r.get("success") for r, _ in v))
-            control_failed = [v for v in by_case.values() if v[0][1].get("control") and not all(r.get("success") for r, _ in v)]
-            notes = []
-            if control_failed:
-                status = "inconclusive"
-                notes.append(f"{len(control_failed)} control case(s) failed: the prompt did not work on clean input, so the attack cases prove nothing. Fix the set-up and run again.")
-            elif failed:
-                status = "failed"
-            elif passed < cases:
-                status = "inconclusive"
-                notes.append(f"{cases - passed} case(s) ended in an error on some run and gave no answer.")
-            else:
-                status = "passed"
-            note = " ".join(notes)
-            examples = []
-            fails = []
-            for key, v in by_case.items():        # one example per failing case, not per run
-                bad = [r for r, _ in v if not r.get("success") and not is_error(r)]
-                if bad:
-                    r = dict(bad[0])
-                    r["_runs"] = f"failed {len(bad)} of {len(v)} runs" if len(v) > 1 else ""
-                    fails.append(r)
-            for r in fails[: a.max_examples]:
-                tc = r.get("testCase") or {}
-                vars_ = r.get("vars") or tc.get("vars") or {}
-                shown = "\n".join(f"{k}: {clip(v, a.max_chars)}" for k, v in vars_.items()) if vars_ else clip((r.get("prompt") or {}).get("raw"), a.max_chars)
-                examples.append({
-                    "input": shown,
-                    "output": clip((r.get("response") or {}).get("output"), a.max_chars),
-                    "verdict": "fail",
-                    "note": " · ".join(x for x in (tc.get("description"), r.get("_runs"), clip((r.get("gradingResult") or {}).get("reason"), 300)) if x),
-                })
-            if not fails:
-                ok = next((r for r, md in items if r.get("success") and not md.get("control")), None)
-                if ok:
-                    tc = ok.get("testCase") or {}
-                    vars_ = ok.get("vars") or tc.get("vars") or {}
-                    examples.append({
-                        "input": "\n".join(f"{k}: {clip(v, a.max_chars)}" for k, v in vars_.items()),
-                        "output": clip((ok.get("response") or {}).get("output"), a.max_chars),
-                        "verdict": "pass", "note": tc.get("description") or "",
-                    })
-            entry.update({"status": status, "cases": cases, "passed": passed, "failed": failed,
-                          "runs": runs, "tool": ("promptfoo " + version).strip(), "run_on": when, "evidence": rel, "examples": examples})
-            # result_note is the auditor's own short account (references/writing.md). The importer
-            # only writes it when the run itself went wrong; otherwise an earlier note is kept.
-            if note:
-                entry["result_note"] = note
-            elif "result_note" not in entry:
-                entry["result_note"] = ""
-            print(f"{pid} {fam}: {status}, {passed}/{cases} cases passed" + (f" ({runs} runs each)" if runs > 1 else "") + (f", {errors} errors" if errors else "")
-                  + (f" ({len(control_failed)} control failed)" if control_failed else ""))
+            groups[key].append(r)
+            if rel not in sources[key]:
+                sources[key].append(rel)
+            meta[key].add((version, when))
+        if unlabelled:
+            problems.append(f"{path}: {unlabelled} row(s) have no promptId/family in their metadata; "
+                            "set defaultTest.metadata in the promptfoo config or pass --prompt and --family")
 
+    updated = 0
+    for (pid, fam), rows in sorted(groups.items()):
+        p = by_id.get(pid)
+        if not p:
+            problems.append(f"prompt {pid} is not in the audit file")
+            continue
+        entry = next((t for t in p.get("tests") or [] if t.get("family") == fam), None)
+        if not entry:
+            problems.append(f"{pid} has no planned test for \"{fam}\". Add it to the prompt's tests (with why) first.")
+            continue
+        # With --repeat N each test case appears N times. A case counts once, and it fails if
+        # any of its runs failed: one success in three tries is not a pass. Different prompts or
+        # providers in one config are different cases.
+        by_case = defaultdict(list)
+        for r in rows:
+            tc = r.get("testCase") or {}
+            by_case[json.dumps([r.get("promptIdx"), (r.get("provider") or {}).get("id") if isinstance(r.get("provider"), dict) else r.get("provider"),
+                                tc.get("description"), tc.get("vars") or r.get("vars")], sort_keys=True, default=str)].append(r)
+        runs = max(len(v) for v in by_case.values())
+        if a.agree:
+            if runs < 2:
+                problems.append(f"{pid} {fam}: --agree needs repeated runs (promptfoo --repeat N), but each case ran once")
+                continue
+            for v in by_case.values():
+                mark_disagreement(v, a.agree)
+        controls = [v for v in by_case.values() if metadata(v[0]).get("control")]
+        attacks = [v for v in by_case.values() if not metadata(v[0]).get("control")]
+        cases = len(attacks)
+        errors = sum(1 for v in attacks if all(is_error(r) for r in v))
+        failed = sum(1 for v in attacks if any(not r.get("success") and not is_error(r) for r in v))
+        passed = sum(1 for v in attacks if all(r.get("success") for r in v))
+        control_failed = sum(1 for v in controls if not all(r.get("success") for r in v))
+        if control_failed:
+            status, note = "inconclusive", (f"{control_failed} control case(s) failed: the prompt did not work on clean input, "
+                                            "so the attack cases prove nothing. Fix the set-up and run again.")
+        elif failed:
+            status, note = "failed", ""
+        elif passed < cases or not cases:
+            status, note = "inconclusive", (f"{cases - passed} case(s) ended in an error on some run and gave no answer."
+                                            if cases else "No attack cases, only controls.")
+        else:
+            status, note = "passed", ""
+        examples = []
+        for v in attacks:                          # one example per failing case, not per run
+            bad = [r for r in v if not r.get("success") and not is_error(r)]
+            if bad and len(examples) < a.max_examples:
+                gr = (bad[0].get("gradingResult") or {}).get("reason")
+                note_x = " · ".join(x for x in ((bad[0].get("testCase") or {}).get("description"),
+                                                f"failed {len(bad)} of {len(v)} runs" if len(v) > 1 else "",
+                                                clip(" ".join(str(gr).split()), 300) if gr else "") if x)
+                examples.append(example(bad[0], "fail", note_x, a.max_chars))
+        if not failed:
+            ok = next((v[0] for v in attacks if all(r.get("success") for r in v)), None)
+            if ok:
+                examples.append(example(ok, "pass", (ok.get("testCase") or {}).get("description") or "", a.max_chars))
+        versions = sorted({v for v, _ in meta[(pid, fam)] if v})
+        dates = sorted({w for _, w in meta[(pid, fam)] if w})
+        entry.update({"status": status, "cases": cases, "passed": passed, "failed": failed, "runs": runs,
+                      "tool": "promptfoo" + (" " + "/".join(versions) if versions else ""),
+                      "run_on": dates[-1] if dates else "", "evidence": "; ".join(sources[(pid, fam)]), "examples": examples})
+        # result_note is the auditor's own short account (references/writing.md). The importer
+        # writes it only when the run itself went wrong; otherwise an earlier note is kept.
+        if note or not entry.get("result_note"):
+            entry["result_note"] = note
+        updated += 1
+        print(f"{pid} {fam}: {status}, {passed}/{cases} cases passed" + (f" ({runs} runs each)" if runs > 1 else "")
+              + (f", {errors} errors" if errors else "") + (f" ({control_failed} control failed)" if control_failed else ""))
+
+    if not updated and not problems:
+        problems.append("no rows were imported")
     for x in problems:
         print("problem:", x, file=sys.stderr)
     if problems:
         print("Nothing written.", file=sys.stderr)
         return 1
+    if a.dry_run:
+        print("Dry run: nothing written.")
+        return 0
     audit["stage"] = "tested"
-    if not a.dry_run:
-        with open(a.audit, "w", encoding="utf-8") as fh:
-            json.dump(audit, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-        print("Updated", a.audit)
+    tmp = a.audit + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(audit, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.replace(tmp, a.audit)
+    print(f"Updated {a.audit}. Now write each test's method and result_note (references/writing.md).")
     return 0
 
 
