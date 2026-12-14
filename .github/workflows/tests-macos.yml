@@ -1,0 +1,25 @@
+name: tests (macOS)
+
+# Kept apart from the main test run on purpose: GitHub does not always assign a macOS
+# runner, and a job that never starts should not mark the main run as failed.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run the test suite (standard library only, nothing to install)
+        working-directory: tests
+        run: python -m unittest -v
