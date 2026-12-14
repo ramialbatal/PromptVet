@@ -68,8 +68,9 @@ def call_api(prompt, options, context):
 For option 2, point promptfoo at the prompt file and a model provider directly, or use
 `exec:` with a script that takes the rendered prompt as its first argument and prints
 the model's answer. With only the Claude Code CLI available, that script can be
-`claude -p "$1" --tools "" --setting-sources ""`, run from an empty folder: inside the
-audited repository `claude` would load its CLAUDE.md and settings.
+`printf '%s' "$1" | claude -p --tools "" --setting-sources ""`, run from an empty folder.
+Send the prompt on stdin: as an argument, text starting with "-" is read as an option.
+Inside the audited repository `claude` would load its CLAUDE.md and settings.
 
 Use the model the product uses. If only a different one is available, say which in
 `project.target_model` and in `limits`: results on another model are indicative.
