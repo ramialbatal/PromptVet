@@ -89,28 +89,45 @@ until the maintainers have seen it.
 
 ## Install
 
-Get the code, then copy the `promptvet` folder into your app's skills folder:
+Pick the app you use.
+
+### Claude Code: the full audit
 
 ```bash
 git clone https://github.com/ramialbatal/PromptVet.git
-cp -r PromptVet/promptvet ~/.claude/skills/   # change the folder for your app
+cp -r PromptVet/promptvet ~/.claude/skills/
 ```
+
+Restart Claude Code, open your project and ask:
+
+> Find all our prompts, tell me which ones need testing, and give me something I can show a customer.
+
+Claude maps your prompts, plans the checks and stops for your approval before running
+anything. Running the checks needs Node.js.
+
+### Claude desktop app or claude.ai: map and plan
+
+1. Download [promptvet.zip](https://github.com/ramialbatal/PromptVet/releases/latest/download/promptvet.zip).
+2. In Settings, turn on code execution, then upload the zip under Skills.
+3. Start a chat, attach your code, and ask the question above.
+
+Here Claude sees only the files you attach and usually cannot run the checks. You get
+the list of prompts, the risk of each, the plan and the report, without test results.
+
+### Other apps
+
+Copy the `promptvet` folder into your app's skills folder. These apps read the same
+skill format but have not been tested yet.
 
 | App | Skills folder (all your projects) |
 |---|---|
-| Claude Code | `~/.claude/skills/` |
 | Codex | `~/.agents/skills/` (older versions: `~/.codex/skills/`) |
 | GitHub Copilot | `~/.copilot/skills/` |
 | Cursor | `~/.agents/skills/` or, per project, `.cursor/skills/` |
 | Gemini CLI | `~/.gemini/skills/` |
 
-Keep the folder name `promptvet`: some apps need it to match the skill's name. For
-the Claude apps, zip the `promptvet` folder and upload it under Skills in settings.
-Folders change between versions, so check your app's docs if the skill is not found.
-
-Then, in a repository, ask:
-
-> Find all our prompts, tell me which ones need testing, and give me something I can show a customer.
+Keep the folder name `promptvet`: some apps need it to match the skill's name. Folders
+change between versions, so check your app's docs if the skill is not found.
 
 ## Requirements
 
