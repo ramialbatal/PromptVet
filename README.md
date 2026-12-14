@@ -32,7 +32,7 @@ those, and gives you two things:
 </p>
 
 *A sample report on a demo help-desk app. Open the full
-[report](examples/helpdesk/dashboard.html) (download it and open it in a browser)
+[report](https://ramialbatal.github.io/PromptVet/examples/helpdesk/dashboard.html)
 and its [fix list for agents](examples/helpdesk/fix-list.md).*
 
 ## Why it is different
@@ -71,7 +71,7 @@ PromptVet has been run on four open-source projects:
 | [paperless-gpt](https://github.com/icereed/paperless-gpt) | 9 | 19 | 15 | 4 |
 | [graphiti](https://github.com/getzep/graphiti) | 23 | 42 | 25 | 17 |
 | [llm-council](https://github.com/karpathy/llm-council) | 4 | 11 | 8 | 3 |
-| [shell_gpt](https://github.com/TheR1D/shell_gpt) ([report](examples/shell_gpt/dashboard.html)) | 4 | 5 | 2 | 3 |
+| [shell_gpt](https://github.com/TheR1D/shell_gpt) ([report](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)) | 4 | 5 | 2 | 3 |
 
 These runs used a stand-in model (Claude Haiku) with each project's default prompts,
 and most weaknesses found are common to AI apps, not specific to these projects.
