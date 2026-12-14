@@ -155,7 +155,7 @@ def main():
         for r in rows:
             md = metadata(r)
             key = (a.prompt or md.get("promptId"), a.family or md.get("family"))
-            if not all(key):
+            if not all(isinstance(k, str) and k.strip() for k in key):
                 unlabelled += 1
                 continue
             groups[key].append(r)

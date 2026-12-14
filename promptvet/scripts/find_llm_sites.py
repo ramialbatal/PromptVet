@@ -215,6 +215,22 @@ TEST_PATH_JVM = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchm
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchmarks?|fixtures|examples?|docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec)\.\w+$|(^|/)test_[^/]+$", I)
 
 
+def scope_of(rel: str) -> str:
+    """Where a file runs, from its path alone: tooling, data, offline, docs, test_or_docs or runtime."""
+    if TOOLING_PATH.search(rel):
+        return "tooling"
+    if os.path.splitext(rel)[1].lower() in DATA_EXT:
+        return "data"
+    if OFFLINE_PATH.search(rel):
+        return "offline"
+    if DOC_PATH.search(rel) and not PROMPT_PATH.search(rel):
+        return "docs"
+    test_path = TEST_PATH_JVM if JVM_SRC.search(rel) else TEST_PATH
+    if test_path.search(rel) and not SHIPPED_EVALS.search(rel):
+        return "test_or_docs"
+    return "runtime"
+
+
 def looks_binary(chunk: bytes) -> bool:
     return b"\0" in chunk
 
@@ -314,7 +330,10 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
     except OSError as exc:
         return [], f"unreadable: {rel} ({exc})"
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        text = data.decode("utf-16", errors="replace")
+        try:
+            text = data.decode("utf-16")
+        except UnicodeDecodeError:          # FF FE that is not a UTF-16 mark: read it as UTF-8
+            text = data.decode("utf-8", errors="replace")
     elif looks_binary(data[:4096]):
         return [], (f"skipped as binary: {rel}" if is_code or ext in TEXT_EXT else None)
     else:
@@ -482,12 +501,9 @@ def main() -> int:
         nfiles += 1
         if note:
             notes.append(note)
+        scope = scope_of(rel)
         for h in hits:
-            h["scope"] = ("tooling" if TOOLING_PATH.search(rel) else
-                          "data" if os.path.splitext(rel)[1].lower() in DATA_EXT else
-                          "offline" if OFFLINE_PATH.search(rel) else
-                          "docs" if (DOC_PATH.search(rel) and not PROMPT_PATH.search(rel)) else
-                          "test_or_docs" if (TEST_PATH_JVM if JVM_SRC.search(rel) else TEST_PATH).search(rel) and not SHIPPED_EVALS.search(rel) else "runtime")
+            h["scope"] = scope
         all_hits.extend(hits)
 
     by_file: dict[str, list] = defaultdict(list)

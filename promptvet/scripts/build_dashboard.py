@@ -435,8 +435,10 @@ def validate(d):
         warns.append("limits is empty; every audit has something it did not cover")
     if any_run and not str(proj.get("target_model") or "").strip():
         warns.append("project.target_model is empty; name the model the checks ran on")
-    fids = [str(f.get("id")) for f in (d.get("findings") or []) + [f for p in d.get("prompts") or [] if isinstance(p, dict)
-                                                                 for f in (p.get("findings") or [])] if isinstance(f, dict) and f.get("id")]
+    def as_list(x):
+        return x if isinstance(x, list) else []
+    every = as_list(d.get("findings")) + [f for p in as_list(d.get("prompts")) if isinstance(p, dict) for f in as_list(p.get("findings"))]
+    fids = [str(f.get("id")) for f in every if isinstance(f, dict) and f.get("id")]
     for x in sorted({x for x in fids if fids.count(x) > 1}):
         errs.append(f'finding id "{x}" is used more than once')
     return errs, warns
