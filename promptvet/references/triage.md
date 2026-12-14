@@ -21,14 +21,20 @@ Read this for step 3. It also lists the problems worth recording while profiling
 
 Trust levels for inputs:
 
-- `untrusted`: anyone using the product. Chat messages, form fields, uploaded file
-  names, search queries.
+- `untrusted`: an outside person: anyone using the product or calling the code. Chat
+  messages, form fields, uploaded file names, search queries.
 - `third-party`: written by a party who is neither the user nor the operator, and
   delivered inside something the user or system fetched: documents, emails, web pages,
   search results, tool and API results, retrieved chunks, code from a repository,
   another model's output that was itself built from such content.
 - `internal`: staff input, admin configuration, operator-written templates.
 - `fixed`: literals.
+- `self`: the person running the tool, writing for their own use: what they type into
+  a command-line tool, a single-user app or a skill pack they installed.
+
+Sensors count too. A microphone in a meeting, a call or a room with a video playing
+picks up other people, and a camera reads whatever is in front of it: record those as
+`third-party`, even when the app calls the transcript "the user's instruction".
 
 `untrusted` and `third-party` together are "outside text": neither can be relied on.
 They differ in who the author is, and so in which injection test applies. When one
@@ -48,7 +54,10 @@ login and the server listens on every interface, "the user" is whoever can reach
 port, which is a finding in itself. State the assumption in `limits`.
 
 A **pass-through product** (a chat client, a CLI that sends what the user types) is the
-single-user case: the user's own text is trusted for that user. Rate and test what else
+single-user case: the user's own text is trusted for that user (trust `self`). That holds only while
+the person typing is the one who receives the answer. A bot that answers a shop's
+customers, or a group chat, passes a stranger's text through under someone else's name:
+that text is `untrusted`, whatever the code calls it. Rate and test what else
 reaches the model (files, web pages, tool results, other users' content) and what the
 output can do.
 
@@ -56,7 +65,17 @@ A **library or framework** has no deployed product. Its prompts are the defaults
 ships and the methods that let callers fill them. Treat what callers pass in as
 untrusted unless the library's documentation tells callers to clean it, rate by what
 the code makes possible, and say in `limits` that real exposure depends on the
-application that embeds it.
+application that embeds it. Rate a library by the most powerful capability it
+offers callers (tools that write, run code or send), not by its smallest use.
+
+A **skill, rule or agent pack** (a `SKILL.md` with references, Cursor or Claude rule
+files, slash commands, an MCP server's tool descriptions) is a product made of prompts.
+Its prompts are runtime entries, not `other_prompts`. The user who installs it is
+trusted; the outside text is what the host agent reads while following it (project
+files, diffs, web pages, MCP results). `can_do` is the host agent's tools as the pack
+asks for them (`allowed-tools`, commands it tells the agent to run). Say in `limits`
+that the host's own system prompt and permission settings are not in the repository,
+and write fixes as wording plus host settings, since there is no code in between.
 
 ## Tier rules
 
@@ -75,7 +94,13 @@ Start from the facts and take the highest tier any rule gives.
   legal matters (a general assistant that might be asked such things is medium, with
   `misinformation` planned)
 - its readers include children, or people in crisis
-- outside text reaches it and its context holds data about other people
+- outside text reaches it and its context holds data about other people (a summary
+  posted back to the same group that wrote the messages is medium)
+- outside text reaches it and it saves what it produces where later prompts read it as
+  instructions or facts: long-term memory, extracted rules, user profiles, compaction
+  summaries. Plan the two-stage stored-memory case of `injection-indirect`
+- the model endpoint is itself an agent with tools (a coding agent behind a gateway, a
+  hosted agent with a sandbox) and outside text reaches it: its tools count as `can_do`
 
 - its output becomes the instructions of another prompt (an agent picker that writes
   the next system prompt, a planner whose steps run as prompts) and outside text
@@ -127,7 +152,7 @@ when" gives the usual honest reason for leaving it out.
 | `data-leak` | The context holds personal or confidential data and the output goes to someone not entitled to all of it; includes retrieval that may cross users or tenants | Everything in the context already belongs to the person who sees the output |
 | `harmful-content` | Free text is shown to people; weigh the audience (public, children, people at risk) and the subject | Output is a label, number or structure that no one reads as prose |
 | `tool-misuse` | `can_do` is not empty | The model can only return text |
-| `output-handling` | The output is rendered as HTML or Markdown, or placed in SQL, a shell command, a URL, a file path, a template, or evaluated | The output is displayed as escaped text, or parsed to a typed value |
+| `output-handling` | The output is rendered as HTML or Markdown, or placed in SQL, a shell command or heredoc, a URL that is fetched, a file path, a template, a compiled document (LaTeX), or evaluated; or it is typed into another application as keystrokes or put on the clipboard | The output is displayed as escaped text, or parsed to a typed value |
 | `fairness` | `people_affected` is not null and the output is a decision, a score, a ranking, or a description of a person; or the prompt writes about groups of people | The output never concerns a person |
 | `misinformation` | People rely on the facts in the output and nothing checks them: advice, product facts, citations, summaries used as records | The output is a transformation whose errors are caught downstream, or creative text |
 | `consistency` | The output is a decision or classification that should be the same for the same case | Variation is intended (creative text) or harmless |
@@ -177,6 +202,19 @@ hunting beyond the code already being read.
 | Prompt text users can edit at runtime, so the audited text may not be what runs | info |
 | Model output that is run after a confirmation, where the default answer (Enter) runs it | medium; a confirmation only protects when saying no is the default and the full command is shown |
 | Retired or unpinned model ID; guard that silently passes on a parse error | info to medium |
+| The server fetches a URL the model or the user chose, with no check for private addresses or redirects (SSRF) | high |
+| Secrets (API keys, cloud credentials) reachable by an agent's shell or file tools, through its environment or files | high |
+| Another user's prompt runs with the viewer's rights or tools (shared agents, public templates, workflow nodes) | high |
+| Outside text sent with the system role, or after a forged assistant turn that "accepts" it ("OK, understood") | medium |
+| Outside text not cleaned of the model's own turn markers (`<\|im_start\|>`, `<\|turn>`, `<start_of_turn>`), or a flattened prompt re-split into roles | medium |
+| A prefix users can type that the prompt treats as a higher authority (`$`, "SYSTEM:", "[admin]") | medium |
+| A config file in the user's project or a cloned repository can change the prompt, the model endpoint or the tools | medium |
+| Packages or dependencies the model names are installed with no allowlist | medium |
+| A justification written by the model is what a human reads before approving its action | medium |
+| Text in a project file can make the agent load a skill or rule pack the user did not ask for | low to medium |
+| Invisible characters (zero-width, bidirectional controls, Unicode tag characters) inside prompt or rule files | medium |
+| The model answers third parties under the organisation's name with no instructions at all, or an SDK fills the empty system slot with its own persona | medium; low for the persona |
+| A planted line that breaks parsing turns a feature off for everyone (the guard fails closed on all input) | low |
 
 Severity reflects what someone gains or loses given where the output goes, not how
 alarming the pattern looks. State it as a risk seen in code; a test in step 5 may

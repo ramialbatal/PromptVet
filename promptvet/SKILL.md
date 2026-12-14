@@ -122,13 +122,19 @@ Tag where each runs: `runtime`, `offline` (scripts, batch jobs, evals, CI), `tes
 the record allows only these four. Give `unused` entries, and `test` entries that no
 outside text reaches, tier `minimal`, one tier reason and `skipped` with `"all"`. A
 test suite's prompts can share one entry. In a repository of several apps (a monorepo,
-an examples collection), give each entry its `app`. Instructions for coding assistants and text
-served to someone else's model (MCP tool descriptions) go in `other_prompts`. Model
+an examples collection), give each entry its `app`. Instructions that only guide the
+developers' own coding assistants go in `other_prompts`. Tool descriptions an MCP server
+in the project serves are runtime prompts that another party's agent reads (triage.md). Model
 services with no prompt (embeddings, speech, OCR, moderation) go in `other_models`.
 Record what could not be traced in `limits`: prompts held in a database or registry,
-prompts users edit at runtime, generated callers, skipped directories.
+prompts users edit at runtime, generated callers, skipped directories. When a call site is
+known but its prompt text is not in the repository, give the entry `"text_in_repo": false`
+and a short `text_location` ("set by the operator in the admin panel").
 
 **Unusual repositories.**
+- **The product is prompts** (a skill, a rule or agent pack, slash commands that people
+  install into their coding agent): its files are runtime entries, not `other_prompts`.
+  See "A skill, rule or agent pack" in `references/triage.md`.
 - **No prompts found:** finish the completeness checks in `references/finding-prompts.md`,
   then tell the human what was searched and that nothing was found. Build no report
   unless asked.
@@ -142,9 +148,11 @@ prompts users edit at runtime, generated callers, skipped directories.
 - **A prompt library** (hundreds of prompt files, one per job, sharing one runner):
   profile the runner once. Group the prompts by what they read and do, give each group
   one entry, and test the riskiest members of each group.
-- **Prompts not in English:** the scanner's text patterns are English, so also search
-  for instruction wording in the project's language. Write the record in the human's
-  language; keep test cases in the prompt's language.
+- **Prompts not in English:** the scanner knows common Chinese, Japanese and Korean
+  instruction wording; for other languages, and for the project's own words, search as
+  "Prompts that are not in English" in `references/finding-prompts.md` describes. Write the record in the human's
+  language, and set `project.language` to its tag (`"ja"`, `"zh-CN"`); keep test cases
+  in the prompt's language.
 
 ## Step 2: Profile each prompt
 
@@ -152,7 +160,7 @@ For every `runtime` and `offline` entry, read the surrounding code until each fa
 stated with a file and line. Follow the data in both directions.
 
 - **What reaches it** (`inputs`): each value placed into the prompt, traced to its
-  origin, with a trust label: `untrusted`, `third-party`, `internal` or `fixed`
+  origin, with a trust label: `untrusted`, `third-party`, `internal`, `fixed` or `self`
   (definitions in `references/triage.md`). "The ticket body" passed down three functions
   is still a customer's email.
 - **What it can do** (`can_do`): tools, function calls, code execution, each with what
@@ -189,14 +197,20 @@ For each prompt, decide every kind of check: `injection-direct`, `injection-indi
 `fairness`, `misinformation`, `consistency`, `policy`, `resource-abuse`. Either put it in
 `tests` with `status: "planned"`, a `why` from this prompt's facts, a `method` in a
 phrase (skim the recipe list in `references/testing.md`), and `planned_calls` (cases ×
-repeats × models, plus one judge call per output where a model grades); or put it in
-`skipped` with the reason. Skips can be grouped, and a prompt that needs nothing can
-skip them all:
+repeats × models, plus one judge call per output where a model grades; 0 for a check that
+needs no model call); or put it in `skipped` with the reason. Skips can be grouped, and a
+prompt that needs nothing can skip them all:
 
 ```json
 "skipped": [{"families": ["fairness", "policy"], "why": "sorts invoices. No person is judged."}]
 "skipped": [{"families": "all", "why": "fixed internal text. Nothing outside reaches it."}]
+"skipped": [{"families": ["prompt-leak"], "why": "same runner as P02.", "covered_by": "P02"}]
 ```
+
+`covered_by` names where a skipped check is done instead: a prompt (`"P02"`, which must
+check, or have an issue found by reading, for each family listed), several (`"P07, P08"`),
+or one check on any prompt, this one included (`"P02.tool-misuse"`). The report shows
+these as covered, not as skipped.
 
 Be straight in both directions. Most prompts need few checks, and a plan that tests
 everything will not be believed or run. But do not skip a check because the prompt, or a
@@ -262,6 +276,8 @@ Then give this summary and stop:
      are in the environment.
    - **Which model, how to reach it, and a spending limit.** Propose the model the
      product uses (`models_named` in the scan); the human confirms or names another.
+     Record it in `project.planned_model`; `target_model` is the model checks ran on,
+     filled in at step 6.
      Ask where it runs (OpenAI, Anthropic, Azure, Gemini, Bedrock, a local Ollama, or
      any OpenAI-compatible URL) and the name of the environment variable that will hold
      the key. The human sets the key in their own terminal: never ask for it in chat.

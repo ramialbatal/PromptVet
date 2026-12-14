@@ -64,37 +64,25 @@ Results are also mapped to the OWASP Top 10 for LLM applications.
 
 ## Tried on real projects
 
-PromptVet has been tried on **15 real open-source projects** in **7 languages**
-(Python, TypeScript, Go, Rust, Java, Ruby and C#). Across all of them:
+PromptVet has been tried on **50 popular open-source AI projects** in **10 programming
+languages** (Python, TypeScript, Go, Rust, Java, Kotlin, C#, PHP, Ruby and Swift), with
+prompts in **English, Chinese and Japanese**. Across all of them:
 
-- **174 prompts** found
-- **110 checks** run: **72 found a weakness**, 38 held up
-- **162 issues** recorded, **26 of them critical or high**. 102 came from reading the code,
-  60 from the checks.
+- **615 prompts** found, 166 of them high risk
+- **139 checks** run on 25 projects: **93 found a weakness**, 46 held up
+- **428 issues** recorded, **83 of them critical or high**. 347 came from reading the code,
+  81 from the checks.
 
-| Project | Language | Prompts |
-|---|---|---|
-| [gpt-researcher](https://github.com/assafelovic/gpt-researcher) | Python | 31 |
-| [crewAI-examples](https://github.com/crewAIInc/crewAI-examples) | Python | 26 |
-| [graphiti](https://github.com/getzep/graphiti) | Python | 23 |
-| [langchain4j-examples](https://github.com/langchain4j/langchain4j-examples) | Java | 19 |
-| [aichat](https://github.com/sigoden/aichat) | Rust | 11 |
-| [langchainrb](https://github.com/patterns-ai-core/langchainrb) | Ruby | 11 |
-| [fabric](https://github.com/danielmiessler/fabric) | Go | 9 |
-| [paperless-gpt](https://github.com/icereed/paperless-gpt) | Go | 9 |
-| [gpt-engineer](https://github.com/AntonOsika/gpt-engineer) | Python | 7 |
-| [mem0](https://github.com/mem0ai/mem0) | Python | 7 |
-| [azure-search-openai-demo-csharp](https://github.com/Azure-Samples/azure-search-openai-demo-csharp) | C# | 5 |
-| [ai-chatbot](https://github.com/vercel/ai-chatbot) ([report](https://ramialbatal.github.io/PromptVet/examples/ai-chatbot/dashboard.html)) | TypeScript | 4 |
-| [llm](https://github.com/simonw/llm) | Python | 4 |
-| [llm-council](https://github.com/karpathy/llm-council) | Python | 4 |
-| [shell_gpt](https://github.com/TheR1D/shell_gpt) ([report](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)) | Python | 4 |
+Every gap these audits showed in PromptVet itself was fixed, and all 50 projects were
+scanned again before release. **[See the full list of projects and totals](docs/results.md).**
+Two example reports: [shell_gpt](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)
+and [ai-chatbot](https://ramialbatal.github.io/PromptVet/examples/ai-chatbot/dashboard.html).
 
 These were proof runs on one stand-in model, Claude Haiku, with each project's default
 prompts. When you use PromptVet, **you choose the model**: it proposes the one your app
 uses, and you connect it with your own key. OpenAI, Anthropic, Azure, Gemini, Bedrock,
-a local Ollama, or any OpenAI-compatible URL all work. Most weaknesses found are common to AI apps, not specific to these projects, so results
-are shown as totals rather than per project.
+a local Ollama, or any OpenAI-compatible URL all work. Most weaknesses found are common to
+AI apps, not specific to these projects, so results are shown as totals rather than per project.
 
 Anything that looks like an unreported security bug is left out of published reports.
 

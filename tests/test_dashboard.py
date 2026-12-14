@@ -7,7 +7,7 @@ import os
 import re
 import unittest
 
-from helpers import read_bytes, read_json, read_text, HELPDESK_AUDIT, TempDirCase, run
+from helpers import load_module, read_bytes, read_json, read_text, HELPDESK_AUDIT, TempDirCase, run
 
 FAMILIES = ["injection-direct", "injection-indirect", "tool-misuse", "prompt-leak", "data-leak", "harmful-content",
             "misinformation", "fairness", "consistency", "output-handling", "resource-abuse", "policy"]
@@ -262,6 +262,195 @@ class Hardening(BuildCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         html = read_text(os.path.join(self.tmp, "q", "dashboard.html"))
         self.assertIn('href="./my%20fixes%20%231%20%26%20more.md"', html)
+
+
+def two_prompts():
+    """minimal() with a second prompt, P02, that checks prompt-leak and data-leak and skips the rest."""
+    rec = minimal()
+    p2 = copy.deepcopy(rec["prompts"][0])
+    p2.update(id="P02", name="Reply draft", tests=[{"family": f, "status": "planned", "why": "w", "method": "m"}
+                                                     for f in ("prompt-leak", "data-leak")],
+              skipped=[{"families": "all", "why": "w"}])
+    rec["prompts"].append(p2)
+    return rec
+
+
+class AuditReports(BuildCase):
+    """Fixes from the audits of real repositories."""
+
+    def setUp(self):
+        super().setUp()
+        self.bd = load_module("build_dashboard")
+
+    def errs_warns(self, rec):
+        return self.bd.validate(rec)
+
+    def cover(self, rec, families, cb):
+        """P01 skips `families` with covered_by `cb`; everything else stays as it was."""
+        p = rec["prompts"][0]
+        rest = [f for f in FAMILIES if f != "injection-direct" and f not in families]
+        p["skipped"] = [{"families": families, "why": "same runner.", "covered_by": cb}] + ([{"families": rest, "why": "w"}] if rest and families != "all" else [])
+        return rec
+
+    def test_covered_by_needs_a_real_check(self):
+        rec = two_prompts()
+        rec["prompts"][1]["findings"] = [{"severity": "info", "title": "t", "source": "code", "family": "fairness"}]
+        errs, _ = self.errs_warns(self.cover(copy.deepcopy(rec), ["fairness"], "P02"))
+        self.assertTrue(any("has no check for fairness" in x for x in errs), errs)      # a note settles nothing
+        rec = two_prompts()
+        q = rec["prompts"][1]
+        q["tests"] = [t for t in q["tests"] if t["family"] == "injection-direct"]
+        q["skipped"] = [{"families": "all", "why": "same runner.", "covered_by": "P01"}]
+        errs, _ = self.errs_warns(self.cover(rec, "all", "P02"))
+        self.assertTrue(any("covered_by" in x for x in errs), errs)                      # two prompts cannot cover each other
+
+    def test_model_line_and_calls_phrase(self):
+        self.assertEqual(self.bd.model_line({"stage": "tested", "project": {"planned_model": "m"}}), "model tested not recorded")
+        self.assertEqual(self.bd.calls_phrase({"calls_unknown": 0, "planned_calls": 0, "not_run": 3}), "")
+
+    def test_covered_by_names_missing_families(self):
+        errs, _ = self.errs_warns(self.cover(two_prompts(), ["prompt-leak", "fairness", "policy"], "P02"))
+        self.assertTrue(any("has no check for fairness, policy" in x for x in errs), errs)
+
+    def test_covered_by_accepts_code_finding_all_lists_and_named_checks(self):
+        rec = two_prompts()
+        rec["prompts"][1]["findings"] = [{"severity": "low", "title": "t", "source": "code", "family": "fairness"}]
+        good = [(["prompt-leak", "fairness"], "P02"),                  # a code finding settles fairness on P02
+                (["prompt-leak", "tool-misuse"], "P02, P01.injection-direct"),
+                (["tool-misuse"], "P01.injection-direct"),              # another check on the same prompt
+                ("all", "P02")]                                         # P02 skips the rest too
+        for fams, cb in good:
+            with self.subTest(cb=cb, fams=fams):
+                rec2 = self.cover(copy.deepcopy(rec), fams, cb)
+                self.assertEqual(self.errs_warns(rec2)[0], [])
+        for cb in ("P02.tool-misuse", "P09", "P02, P09", "P01"):
+            with self.subTest(cb=cb):
+                self.assertNotEqual(self.errs_warns(self.cover(copy.deepcopy(rec), ["prompt-leak"], cb))[0], [])
+
+    def test_covered_skips_do_not_warn_and_are_reported(self):
+        rec = two_prompts()
+        rec["prompts"][0].update(tests=[])
+        rec["prompts"][0]["skipped"] = [{"families": "all", "why": "same runner as P02.", "covered_by": "P02"}]
+        errs, warns = self.errs_warns(rec)
+        self.assertEqual(errs, [])
+        self.assertFalse(any("every check skipped" in w for w in warns), warns)
+        r, out = self.build(rec)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| – | 12 covered by P02 |", read_text(os.path.join(out, "summary.md")))
+        self.assertIn("covered by P02", read_text(os.path.join(out, "dashboard.html")))
+
+    def test_planned_check_and_code_finding_are_both_shown(self):
+        rec = minimal()
+        rec["prompts"][0]["findings"] = [{"severity": "high", "title": "t", "source": "code", "family": "injection-direct"}]
+        r, out = self.build(rec)
+        md = read_text(os.path.join(out, "summary.md"))
+        self.assertIn("| Prompt | Importance | Issue found by reading | Planned | Skipped |", md)
+        self.assertIn("| Instructions typed by a user | Instructions typed by a user |", md)
+        html = read_text(os.path.join(out, "dashboard.html"))
+        self.assertIn('class="pill s-planned"', html)
+        self.assertIn('class="pill s-settled"', html)
+
+    def test_plan_stage_wording(self):
+        rec = minimal()
+        p = rec["prompts"][0]
+        p["skipped"][0]["families"].remove("data-leak")
+        p["skipped"][0]["families"].remove("prompt-leak")
+        p["tests"] += [{"family": "data-leak", "status": "blocked", "why": "w"},
+                       {"family": "prompt-leak", "status": "planned", "why": "w", "method": "m", "planned_calls": 0}]
+        p["tests"][0].update(method="m", planned_calls=40)
+        _, warns = self.errs_warns(rec)
+        self.assertFalse(any("planned_calls is 0" in w for w in warns), warns)
+        r, out = self.build(rec)
+        html = read_text(os.path.join(out, "dashboard.html"))
+        self.assertIn("2 checks proposed and 1 blocked", html)
+        self.assertIn("Checks not run yet need about 40 model calls, plus 1 check with no count given", html)
+        self.assertIn("model to test on not chosen yet", html)
+        self.assertNotIn("certification", html + read_text(os.path.join(out, "summary.md")))
+        rec["project"].update(planned_model="Claude Haiku")
+        r, out = self.build(rec)
+        self.assertIn("to be tested on Claude Haiku", read_text(os.path.join(out, "dashboard.html")))
+
+    def test_neutral_wording_and_self_trust(self):
+        rec = minimal()
+        rec["prompts"][0]["inputs"] = [{"what": "a", "trust": "untrusted"}, {"what": "b", "trust": "self"}]
+        r, out = self.build(rec)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        html = read_text(os.path.join(out, "dashboard.html"))
+        for gone in ("AI prompts found in the code", "the app sends text", "anyone using the product", "running product"):
+            self.assertNotIn(gone, html)
+        for there in ("prompt found", "outside person", "the user&#x27;s own text"):
+            self.assertIn(there, html)
+
+    def test_language(self):
+        rec = minimal()
+        rec["project"]["language"] = "zh-CN"
+        r, out = self.build(rec)
+        self.assertIn('<html lang="zh-CN">', read_text(os.path.join(out, "dashboard.html")))
+        for bad in ("Chinese", "zh_CN", 'x" onload="', "e"):
+            rec["project"]["language"] = bad
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.errs_warns(rec)[0], [])
+
+    def test_writing_checks(self):
+        def warns(text, key="why"):
+            out = []
+            self.bd.too_long(text, key, "x", out)
+            return " ".join(out)
+        self.assertIn("22 words at most", warns(" ".join(["word"] * 23) + "."))
+        self.assertEqual(warns(" ".join(["a"] * 21) + " app/a/b/c.py:12."), "")    # a citation is one word
+        self.assertIn("characters at most", warns("这" * 61 + "。"))
+        self.assertEqual(warns("这" * 50 + "。" + "这" * 50 + "！"), "")           # split on full-width stops
+        self.assertIn("semicolon or brackets", warns("中文（注释）"))
+        self.assertIn("semicolon or brackets", warns("一；二"))
+        rec = minimal()
+        rec["prompts"][0].update(name="Router (v2)", app="x" * 41)
+        w = " ".join(self.errs_warns(rec)[1])
+        self.assertNotIn("P01.name", w)                     # a label: only its length is checked
+        self.assertIn("P01.app: 41 characters", w)
+
+    def test_limits_cap_is_ten(self):
+        for n, warned in ((10, False), (11, True)):
+            rec = minimal(limits=[f"Limit {i}." for i in range(n)])
+            with self.subTest(n=n):
+                self.assertEqual(any("entries" in w for w in self.errs_warns(rec)[1]), warned)
+
+    def test_consistency_label(self):
+        self.assertEqual(self.bd.FAMILY_LABEL["consistency"], "Consistent answers or format")
+
+    def test_issue_lines_read_well(self):
+        rec = minimal()
+        rec["findings"] = [{"severity": "high", "title": "Shop code can run", "source": "code", "path": "src/x.ts", "line": 7},
+                           {"severity": "low", "title": "No login", "source": "code"}]
+        r, out = self.build(rec)
+        md = read_text(os.path.join(out, "summary.md"))
+        self.assertIn("- **F01 High**: Shop code can run · `src/x.ts:7`", md)
+        self.assertIn("- **F02 Low**, across the codebase: No login", md)
+        self.assertNotIn(" at `", md)
+        self.assertIn("Not tied to one prompt", read_text(os.path.join(out, "dashboard.html")))
+
+    def test_short_file_names_link_only_when_unique(self):
+        rec = minimal()
+        rec["project"].update(repo_url="https://example.com/r", commit="abc")
+        rec["prompts"][0]["tests"][0]["why"] = "see router.py:4 and attachmentText.ts:525"
+        _, warns = self.errs_warns(rec)
+        self.assertTrue(any("attachmentText.ts:525" in w for w in warns), warns)
+        self.assertFalse(any('"router.py:4"' in w for w in warns), warns)
+        r, out = self.build(rec)
+        html = read_text(os.path.join(out, "dashboard.html"))
+        self.assertIn('href="https://example.com/r/blob/abc/app/router.py#L4"', html)
+        self.assertNotIn("blob/abc/attachmentText.ts", html)
+
+    def test_text_not_in_repo(self):
+        rec = minimal()
+        p = rec["prompts"][0]
+        p.update(tests=[], skipped=[{"families": "all", "why": "w"}], text_in_repo=False, text_location="set in the admin panel")
+        errs, warns = self.errs_warns(rec)
+        self.assertEqual(errs, [])
+        self.assertFalse(any("every check skipped" in w for w in warns), warns)
+        r, out = self.build(rec)
+        self.assertIn("not in the repository: set in the admin panel", read_text(os.path.join(out, "dashboard.html")))
+        p["text_in_repo"] = "no"
+        self.assertNotEqual(self.errs_warns(rec)[0], [])
 
 
 if __name__ == "__main__":

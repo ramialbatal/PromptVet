@@ -7,7 +7,7 @@ Every hit still has to be read in context and linked to its call site by hand.
 
 Usage:
     python find_llm_sites.py <repo-root> [--out hits.json] [--md hits.md]
-                             [--wrapper NAME]... [--exclude DIR]... [--max-bytes N]
+                             [--wrapper NAME]... [--exclude DIR]... [--max-bytes N] [--jobs N]
 
 Second pass: once you know the project's own wrapper functions (say `ask` and
 `llm.complete`), re-run with `--wrapper ask --wrapper llm.complete` to list every
@@ -24,6 +24,8 @@ import re
 import stat
 import sys
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # works under python -I too
 from _common import InputError, md_code, md_text, same_file, write_atomic
@@ -38,14 +40,18 @@ SKIP_DIRS = {
 CODE_EXT = {
     ".py", ".ipynb", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rb", ".java",
     ".kt", ".kts", ".scala", ".cs", ".razor", ".cshtml", ".php", ".rs", ".swift", ".sh", ".bash", ".zsh",
-    ".ex", ".exs", ".dart", ".lua", ".r", ".jl", ".sql", ".vue", ".svelte",
+    ".ex", ".exs", ".dart", ".lua", ".r", ".jl", ".sql", ".vue", ".svelte", ".rake", ".gemspec",
 }
 TEXT_EXT = {
     ".md", ".mdx", ".txt", ".yaml", ".yml", ".json", ".jsonl", ".toml", ".ini", ".cfg",
     ".j2", ".jinja", ".jinja2", ".tmpl", ".tpl", ".hbs", ".mustache", ".liquid",
     ".prompt", ".prompty", ".xml", ".html", ".erb", ".properties",
-    ".csproj", ".fsproj", ".vbproj", ".props", ".gradle", ".bicep", ".tf", ".hcl",
+    ".csproj", ".fsproj", ".vbproj", ".props", ".gradle", ".bicep", ".tf", ".hcl", ".tt", ".hl",
+    # translation catalogues: apps often keep their prompts next to the interface copy
+    ".strings", ".stringsdict", ".xcstrings", ".resx", ".po", ".arb",
 }
+# Copies kept beside the real file (`config.yaml.bak`, `.env.example`) are read as the inner type.
+SIDE_COPY_EXT = {".bak", ".orig", ".example", ".sample", ".dist", ".default"}
 
 # (category, name, regex). Categories, from strongest to weakest evidence:
 #   call        an SDK / HTTP call that sends something to a model
@@ -55,6 +61,7 @@ TEXT_EXT = {
 #   prompt_var  a variable, key or argument named like a prompt
 #   prompt_text wording that reads like instructions to a model
 #   role        chat-message role markers
+#   hidden_text characters a reader cannot see but a model reads
 ICASE = re.IGNORECASE
 PATTERNS: list[tuple[str, str, re.Pattern]] = [
     # --- calls -----------------------------------------------------------------
@@ -64,7 +71,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("call", "anthropic-messages", re.compile(r"\bmessages\.(?:with_(?:raw|streaming)_response\.)?(create|stream|parse|count_tokens)\s*\(|\bmessages\.batches\.create\b")),
     ("call", "generate-content", re.compile(r"\bgenerate_content(_stream|_async)?\s*\(|\b[gG]enerateContent(Stream)?\s*\(|\.start_chat\s*\(|\bchat\w*\.send_message\s*\(")),
     ("call", "vercel-ai-sdk", re.compile(r"\b(generateText|streamText|generateObject|streamObject|embedMany)\s*\(")),
-    ("call", "go-clients", re.compile(r"\bllms\.GenerateFromSinglePrompt\b|\.CreateChatCompletion(Stream)?\s*\(|\.CreateMessages?\s*\(|\.CreateEmbeddings?\s*\(")),
+    ("call", "go-clients", re.compile(r"\bllms\.GenerateFromSinglePrompt\b|\.[cC]reate(Chat)?Completion(Stream)?\s*\(|\b\w*[mM]odel\.(Generate|Stream)\s*\(\s*ctx\b|\.CreateMessages?\s*\(|\.CreateEmbeddings?\s*\(")),
     ("call", "go-call", re.compile(r"\.Call\s*\(\s*ctx\b")),
     ("call", "go-official", re.compile(r"\.(Messages|Chat\.Completions|Responses|Completions|Embeddings)\.(New|NewStreaming|Create)\s*\(")),
     ("call", "java-kotlin", re.compile(r"\bmessages\(\)\.(create|createStreaming|countTokens)\s*\(|\bchat\(\)\.completions\(\)\.(create|createStreaming)\s*\(|\bresponses\(\)\.create\s*\(")),
@@ -75,62 +82,80 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("call", "llm-object", re.compile(r"(?<![\w.])@?(llm|chat_model|chatModel|model_client|llm_client|llmClient)\.(chat|complete|completion|generate|summarize|ask)\s*\(")),
     # JVM and .NET clients: langchain4j / Spring AI (`chatModel.chat(`, `chatClient.prompt()`), Semantic Kernel, Azure OpenAI.
     ("call", "jvm-dotnet", re.compile(r"\b\w*(?:[cC]hat|[lL]anguage|[sS]treaming)?[mM]odel\.(chat|generate)\s*\(|\bchatClient\.prompt\s*\(|\.(InvokePromptAsync|InvokeAsync|GetChatMessageContentsAsync|GetChatMessageContentAsync|GetStreamingChatMessageContentsAsync|GetChatCompletions(Streaming)?Async|CompleteChat(Streaming)?(Async)?|GetImageGenerationsAsync|GetEmbeddingsAsync|GenerateEmbeddings?Async|GetResponseAsync|GetStreamingResponseAsync)\s*\(")),
-    ("call", "ollama", re.compile(r"\bollama\.(chat|generate|embed(dings)?)\s*\(")),
+    ("call", "ollama", re.compile(r"\bollama(Kit)?\.(chat|generate|embed(dings)?)\s*\(")),
+    # Ruby, PHP and Swift clients: ruby_llm, openai-php, Apple Foundation Models.
+    ("call", "ruby-php-swift", re.compile(r"\bRubyLLM\.(chat|embed|paint)\b|\.with_instructions\s*\(|->chat\(\)->create\s*\(|\bLanguageModelSession\s*\(")),
     ("call", "cohere-mistral-groq", re.compile(r"\b(co|cohere|mistral|groq)\w*\.(chat(\.complete|\.stream)?|generate|classify|summarize|rerank)\s*\(", ICASE)),
     ("call", "huggingface", re.compile(r"\b(text_generation|chat_completion)\s*\(|\bpipeline\s*\(\s*[\"'](text-generation|text2text-generation|summarization|zero-shot-classification|conversational|question-answering|translation)")),
     ("call", "replicate", re.compile(r"\breplicate\.(run|stream|predictions\.create)\s*\(")),
-    ("call", "generic-run", re.compile(r"\.(invoke|ainvoke|predict|apredict|batch|abatch|astream|stream|run|arun|call_as_llm|generate_prompt)\s*\(")),
+    ("call", "generic-run", re.compile(r"\.(invoke|ainvoke|predict|apredict|batch|abatch|astream|stream(?!\s*\(\)\s*\.)|run|arun|call_as_llm|generate_prompt)\s*\(")),
     ("call", "generic-query", re.compile(r"\.(complete|acomplete|stream_complete|query|aquery)\s*\(|\bas_(query|chat)_engine\s*\(")),
     ("call", "embeddings", re.compile(r"\bembeddings\.create\s*\(|\bembed_(documents|query|content)\s*\(")),
     ("call", "agent-sdk", re.compile(r"\bRunner\.run(_sync|_streamed)?\s*\(|\bclaude_agent_sdk\b|\bClaudeSDKClient\b|\bquery\s*\(\s*\{?\s*prompt\b")),
-    ("call", "cli-subprocess", re.compile(r"[\"'`\s](claude|llm|ollama|aichat|sgpt|gemini)\s+(-p|--print|run|prompt|chat)\b")),
+    ("call", "cli-subprocess", re.compile(r"[\"'`\s](claude|llm|ollama|aichat|sgpt|gemini|codex)(\s+|[\"']\s*,\s*[\"'])(-p|--print|run|prompt|chat|exec)\b")),
     ("call", "http-endpoint", re.compile(
         r"api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com"
         r"|openai\.azure\.com|api\.mistral\.ai|api\.cohere\.(ai|com)|api\.groq\.com|api\.together\.(ai|xyz)"
         r"|openrouter\.ai/api|api\.fireworks\.ai|api\.perplexity\.ai|api\.deepseek\.com|api\.x\.ai"
-        r"|bedrock-runtime|api-inference\.huggingface\.co|api\.replicate\.com|localhost:11434|/v1/chat/completions|/v1/messages\b|/v1/responses\b|[\"'`]/?api/(chat|generate)[\"'`]")),
+        r"|bedrock-runtime|api-inference\.huggingface\.co|api\.replicate\.com|localhost:11434|/v1/chat/completions|/v1/messages\b|/v1/responses\b|[\"'`]/?api/(chat|generate)[\"'`]"
+        r"|:(?:stream)?[gG]enerateContent\b|/v1/(chat|completion)-messages\b|[\"'`]/chat-messages[\"'`]|/v1/workflows/run\b"
+        # providers based in China
+        r"|dashscope(-intl)?\.aliyuncs\.com|ark\.cn-\w+\.volces\.com|open\.bigmodel\.cn|api\.moonshot\.(cn|ai)|api\.siliconflow\.(cn|com)"
+        r"|qianfan\.baidubce\.com|aip\.baidubce\.com|hunyuan\.(cloud\.)?tencent(cloudapi)?\.com|spark-api(-open)?\.xf-yun\.com|api\.minimax(i)?\.(chat|io)|api\.lingyiwanwu\.com|api\.baichuan-ai\.com|api\.dify\.ai")),
     # --- frameworks ------------------------------------------------------------
     ("framework", "langchain-prompt", re.compile(r"\b(ChatPromptTemplate|PromptTemplate|FewShotPromptTemplate|MessagesPlaceholder|SystemMessagePromptTemplate|HumanMessagePromptTemplate)\b")),
     ("framework", "langchain-message", re.compile(r"\b(SystemMessage|HumanMessage|AIMessage)\s*\(")),
-    ("framework", "langchain-model", re.compile(r"\b(Chat(OpenAI|Anthropic|GoogleGenerativeAI|VertexAI|Bedrock\w*|Ollama|Mistral\w*|Groq|Cohere)|AzureChatOpenAI|init_chat_model|LLMChain|create_react_agent|AgentExecutor|with_structured_output)\b")),
+    ("framework", "langchain-model", re.compile(r"\b(Chat(OpenAI|Anthropic|GoogleGenerativeAI|VertexAI|Bedrock\w*|Ollama|Mistral\w*|Groq|Cohere)|AzureChatOpenAI|init_chat_model|LLMChain|create_react_agent|create_agent|create_deep_agent|AgentExecutor|with_structured_output)\b")),
+    # Builders that set the system or user turn: langchain4j and Spring AI, Koog, eino.
+    ("framework", "prompt-builder", re.compile(r"\.(systemMessage|userMessage|defaultSystem|defaultUser)\s*\(|\bchatClient\b[^\n]{0,60}\.(system|user)\s*\(|^\s*\.(system|user)\s*\(\s*[\"\w]|\bschema\.(System|User|Assistant)Message\s*\(|\bFromMessages\s*\(\s*schema\.|\b(CompressingQueryTransformer|ExpandingQueryTransformer|DefaultRetrievalAugmentor|RewriteQueryTransformer|QuestionAnswerAdvisor|MultiQueryExpander)\b")),
     ("framework", "prompt-hub", re.compile(r"\bhub\.pull\s*\(|\b(langfuse|promptlayer|humanloop|braintrust|portkey|helicone)\b[^\n]{0,60}\b(get_prompt|prompts?\.(get|pull|render)|load_prompt|run)\b", ICASE)),
-    ("framework", "dspy", re.compile(r"\bdspy\.(Signature|Predict|ChainOfThought|ReAct|Module|InputField|OutputField)\b")),
+    ("framework", "dspy", re.compile(r"\bdspy\.(Signature|Predict|ChainOfThought|ReAct|Module|InputField|OutputField|Example)\b|\.demos\s*=")),
     ("framework", "pydantic-ai-instructor", re.compile(r"\binstructor\.(from_\w+|patch)\s*\(|\bresponse_model\s*=|\bAgent\s*\([^)\n]{0,120}(model|system_prompt|instructions)\s*=")),
     ("framework", "semantic-kernel-etc", re.compile(r"(?:^[ \t]*(?:from|import)\s+|require\(\s*[\"']|from\s+[\"'])@?(semantic_kernel|semantic-kernel|autogen|crewai|haystack|guidance|outlines|marvin|mirascope|baml_client|promptflow)\b")),
     ("model_id", "model-name", re.compile(
-        r"[\"'`](?:(?:openai|anthropic|google|meta-llama|mistralai|x-ai|deepseek|cohere|qwen|moonshotai|microsoft|amazon|nvidia|perplexity|z-ai|minimax)/(?=[\w.:-]*[\d-])[\w.:-]+|gpt-(?:\d|4o|image|realtime|oss|audio|4\.)[\w.-]*|o[134](?:-[\w-]+)?|chatgpt-[\w.-]+|claude-[\w.-]+|gemini-[\w.-]+"
-        r"|llama-?\d[\w.:-]*|mistral-[\w.-]+|mixtral-[\w.-]+|command-r[\w-]*|deepseek-[\w.-]+|grok-[\w.-]+|text-embedding-[\w-]+|kimi-[\w.-]+|qwen[\d.]*-[\w.-]+|phi-\d[\w.-]*)[\"'`]")),
+        r"[\"'`](?:(?:openai|anthropic|google|meta-llama|mistralai|x-ai|deepseek|cohere|qwen|moonshotai|microsoft|amazon|nvidia|perplexity|z-ai|minimax)/(?=[\w.:-]*[\d-])[\w.:-]+"
+        r"|(?:(?:global|us|eu|apac|jp|au)\.)?(?:anthropic|amazon|meta|mistral|openai|cohere|ai21|deepseek|qwen)\.(?=[\w.:-]*\d)[\w.:-]+"   # Bedrock ids
+        r"|gpt-(?:\d|4o|image|realtime|oss|audio|4\.)[\w.-]*|o[134](?:-[\w-]+)?|chatgpt-(?:\d|4o)[\w.-]*|claude-(?:\d|instant|opus|sonnet|haiku|fable|v\d)[\w.-]*|gemini-(?:\d|pro|flash|ultra|exp|embedding)[\w.-]*"
+        r"|llama-?\d[\w.:-]*|mistral-[\w.-]+|mixtral-[\w.-]+|command-r[\w-]*|deepseek-[\w.-]+|grok-[\w.-]+|text-embedding-[\w-]+|kimi-[\w.-]+|qwen[\d.]*-[\w.-]+|qwq-[\w.-]+|phi-\d[\w.-]*"
+        r"|glm-\d[\w.-]*|doubao-[\w.-]+|ernie-[\w.-]+|moonshot-v\d[\w.-]*|hunyuan-[\w.-]+|abab\d[\w.-]*|yi-(?:large|lightning|medium)[\w.-]*|baichuan\d[\w.-]*)[\"'`]")),
     ("prompt_var", "prompt-annotation", re.compile(r"^\s*@(SystemMessage|UserMessage|StructuredPrompt|AiService|Agent|SystemPrompt|UserPrompt)\b|\b(SystemMessage|UserMessage|AiMessage|PromptTemplate|SystemPromptTemplate)\.from\s*\(")),
     ("framework", "go-llm-types", re.compile(r"\bllms\.(Model|MessageContent|TextContent|TextParts|ChatMessageType\w*)\b")),
     # Tool declarations the model reads, in languages with no import we can gate on reliably.
     ("framework", "tool-annotation", re.compile(r"^\s*@Tool\b|@P\s*\(\s*\"|@Description\s*\(\s*\"|\bdefine_function\s+:|\[(KernelFunction|Description)\b|\bregister_tools\b|\bTool\.function\s*\(")),
+    # Tools built with a helper (`tool("name", "what it does", ...)`, `createTool({`), MCP tool specs,
+    # Kotlin `@LLMDescription`, JSON function definitions: the model reads these descriptions.
+    ("framework", "tool-builder", re.compile(r"\b(?:create|define|New|new)?[tT]ool(?:<[^>\n]*>)?\s*\(\s*(?:\{|[\"'`][\w-]+[\"'`]\s*,\s*[\"'`]?)|\bWithDescription\s*\(|^\s*def\s+(?:self\.)?(?:description|instructions|system_prompt)\s*$|\bdescription\s*:\s*(?:(?:tr|NSLocalizedString)\s*\(|String\s*\(\s*localized\s*:)|@LLMDescription\b|\btypes\.Tool\s*\(|[\"']type[\"']\s*:\s*[\"']function[\"']")),
+    ("framework", "spec-description", re.compile(r"^\s*[\"']description[\"']\s*:\s*[\"'(]|^\s*description\s*:\s*$")),
+    ("framework", "zod-describe", re.compile(r"\.describe\s*\(\s*(?:[\"'`]\w|$)")),
     ("framework", "tool-definition", re.compile(r"\binput_schema\b|\btool\s*\(\s*\{|\btools\s*:\s*\{|\b(tools|functions)\s*[:=]\s*\[|\btool_choice\b|\bfunction_call\b|@(tool|function_tool|mcp\.tool|server\.tool)\b")),
     # --- imports ---------------------------------------------------------------
     ("import", "llm-library", re.compile(
         r"^[ \t]*(from|import)\s+(openai|anthropic|google\.generativeai|google\.genai|google\s+import\s+genai|vertexai|mistralai|cohere|groq|together|litellm|ollama|replicate"
-        r"|langchain\w*|langgraph|llama_index|transformers|huggingface_hub|dspy|instructor|pydantic_ai|agents(?=\s+import\s+[^\n]*\b(Agent|Runner|function_tool|ModelSettings)\b)|claude_agent_sdk|semantic_kernel|autogen|crewai(_tools)?|haystack)\b"
+        r"|langchain\w*|langgraph|llama_index|transformers|huggingface_hub|dspy|instructor|pydantic_ai|mcp|fastmcp|deepagents|strands|smolagents|zhipuai|dashscope|qianfan|agents(?=\s+import\s+[^\n]*\b(Agent|Runner|function_tool|ModelSettings)\b)|claude_agent_sdk|semantic_kernel|autogen|crewai(_tools)?|haystack)\b"
         r"|(require\(|from\s+)[\"'](openai|@anthropic-ai/[\w-]+|@google/(generative-ai|genai)|@google-cloud/vertexai|@mistralai/[\w-]+|cohere-ai|groq-sdk|ai|@ai-sdk/[\w-]+|ollama|replicate"
         r"|langchain|@langchain/[\w-]+|llamaindex|@aws-sdk/client-bedrock-runtime|@huggingface/inference|openai-edge)(/[\w./-]+)?[\"']"
-        r"|\"github\.com/(sashabaranov/go-openai|openai/openai-go|anthropics/anthropic-sdk-go|tmc/langchaingo|google/generative-ai-go)"
+        r"|\"github\.com/(sashabaranov/go-openai|openai/openai-go|anthropics/anthropic-sdk-go|tmc/langchaingo|google/generative-ai-go|cloudwego/eino|chaitin/ModelKit|mark3labs/mcp-go|modelcontextprotocol/go-sdk)"
+        r"|^[ \t]*import\s+(OllamaKit|OpenAI|FoundationModels|GoogleGenerativeAI|SwiftAnthropic|AnthropicSwiftSDK)\s*$"
+        r"|^[ \t]*import\s+ai\.koog\b|^[ \t]*use\s+(OpenAI|Anthropic|LLPhant)\\"
         r"|^[ \t]*import\s+(static\s+)?(dev\.langchain4j|org\.springframework\.ai|com\.azure\.ai\.openai|com\.openai|com\.anthropic|io\.quarkiverse\.langchain4j)\b"
         r"|^[ \t]*using\s+(Microsoft\.SemanticKernel|Azure\.AI\.OpenAI|OpenAI|Anthropic|Microsoft\.Extensions\.AI)\b"
         r"|^[ \t]*require\s+[\"'](langchain|openai|anthropic|ruby/openai|ruby_llm|gemini-ai|ollama-ai)[\"']"
         r"|^[ \t]*use\s+(async_openai|openai_api_rust|anthropic|ollama_rs|rig|genai)::", re.M)),
     # --- prompt-looking names ---------------------------------------------------
     ("prompt_var", "prompt-name", re.compile(
-        r"(?<![\w.])[\w.]*(prompt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|judge_?(template|criteria))[\w]*(?:\s*:\s*[&\w<>\[\]'.,|][&\w<>\[\]'.,| ]{0,39}?)?\s*(?::=|[:=])\s*(\(|\[|\{|[$@]{0,2}f?r?#*[\"'`]|dedent|textwrap|`|<<|include_str!|[A-Za-z_][\w.]*\()", ICASE)),
+        r"(?<![\w.])[\w.]*(prompt|promt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|guidelines|for_?llm|judge_?(template|criteria))[\w]*[\"']?(?:\s*:\s*[&\w<>\[\]'.,|][&\w<>\[\]'.,| ]{0,39}?)?(?:\s*(?::=|[:=])\s*(\(|\[|\{|[$@]{0,2}f?r?#*[\"'`]|dedent|textwrap|`|<<|include_str!|[A-Za-z_][\w.]*\(|[|>][-+]?\s*$)|\s*=\s*$)", ICASE)),
     # Upper-case prompt constants, optionally typed (`NAME: &str =`, `NAME: Final =`), with any string form.
-    ("prompt_var", "prompt-constant", re.compile(r"\b[A-Z][A-Z0-9_]*(?:ROLE|PERSONA|TEMPLATE|INSTRUCTIONS?|RULES|GUIDELINES|PROMPT|SUFFIX|PREFIX|CONTEXT|MESSAGE|MSG|PREAMBLE|DIRECTIVE|GUIDANCE|DESCRIPTION)(?:\s*:\s*[&\w<>\[\]'.,][&\w<>\[\]'., ]{0,39}?)?\s*[:=]\s*(?:[fr]?(\"\"\"|'''|`)|r#*\"|[$@]{1,2}\")")),
+    ("prompt_var", "prompt-constant", re.compile(r"(?<![\w.])_?[A-Z][A-Z0-9_]*(?:(?:PROMPT|INSTRUCTIONS?|TEMPLATE|PERSONA|PREAMBLE|DIRECTIVE|GUIDANCE|GUIDELINES|RULES?|REMINDER)(?P<strong>)|ROLE|SUFFIX|PREFIX|CONTEXT|MESSAGE|MSG|GUIDE|DESCRIPTION|SYSTEM|SYS|FORMATTER)(?:_(?:[A-Z]{2}|V\d+|CN|ZH|JA|JP|EN|KO|TW|HANS|HANT)){0,2}(?:\s*:\s*[&\w<>\[\]'.,][&\w<>\[\]'., ]{0,39}?)?\s*[:=]\s*(?:[fr]?(\"\"\"|'''|`)|r#*\"|[$@]{1,2}\"|(?(strong)(?:[fr]?[\"'][^\"'\n]{40}|\(\s*$|(?<==)\s*$)|(?!)))")),
     # Agent frameworks that build the prompt from fields (CrewAI role/goal/backstory, task
     # description/expected_output), in Python keyword arguments or YAML keys.
-    ("prompt_var", "agent-fields", re.compile(r"\b(backstory|expected_output)\s*[=:]|^\s*goal\s*:\s*[>|]?\s*[\"'\w]|^\s*role\s*:\s*([>|]|[\"']?\w+\s+\w+)")),
+    ("prompt_var", "agent-fields", re.compile(r"\b(backstory|expected_output)\s*[=:]|^\s*\w+_template\s*:\s*[|>\"'\w]|^\s*goal\s*:\s*[>|]?\s*[\"'\w]|^\s*docstring\s*:\s*[>|\"'\w]|^\s*role\s*:\s*(system|user|assistant)\s*$|^\s*role\s*:\s*([>|]|[\"']?\w+\s+\w+|[\"']?[\u3040-\u30ff\u4e00-\u9fff]{2,})")),
     ("prompt_var", "agent-kwargs", re.compile(r"\b(goal|role|description)\s*=\s*(dedent|textwrap\.dedent)?\s*\(?\s*f?[\"']{1,3}[A-Z]")),
     # Tool and schema descriptions in classes: the model reads these.
     ("prompt_var", "described-field", re.compile(r"\bdescription\s*:\s*str\s*=|\bField\s*\([^)\n]{0,80}\bdescription\s*=")),
     ("prompt_var", "output-schema", re.compile(r"\b(output_pydantic|output_json|response_format|output_type|result_type|output_schema)\s*=\s*(?!None\b|True\b|False\b)[A-Z]\w*\b")),
     # Files compiled into the binary: often the only link between prompt files and the code.
-    ("prompt_var", "embedded-file", re.compile(r"\binclude_(str|bytes)!\s*\(|#\[folder\s*=|#\[derive\([^)]*\b(Rust)?Embed\b|^\s*//go:embed\s")),
-    ("prompt_var", "prompt-kwarg", re.compile(r"\b(system|system_prompt|systemPrompt|system_instruction|systemInstruction|instructions|prompt|preamble)\s*[:=]\s*(f?r?[\"'`]|\w)")),
+    ("prompt_var", "embedded-file", re.compile(r"\binclude_(str|bytes)!\s*\(|#\[folder\s*=|#\[derive\([^)]*\b(Rust)?Embed\b|^\s*//go:embed\s+(?![^\n]*\.(?:xdb|db|bin|png|jpe?g|gif|ico|svg|wasm|so|gz|zip|token|tiktoken|ttf|woff2?)\b)")),
+    ("prompt_var", "prompt-kwarg", re.compile(r"\b(system|system_prompt|systemPrompt|system_instruction|systemInstruction|instructions|prompt|preamble)(?:\s*=\s*$|\s*[:=]\s*(f?r?[\"'`]|(?!(?:string|String|str|number|boolean|Boolean|bool|any|unknown|undefined|null|None|Optional|int|Int|Prompt\w*|z|t|v)\b)\w))")),
     ("prompt_var", "prompt-file-load", re.compile(r"(open|read_text|readFile(Sync)?|load|get_template|render|read)\s*\([^)\n]{0,120}(prompt|\.j2|\.jinja|\.tmpl|\.prompty?|system[_-]?message|instruction)", ICASE)),
     ("prompt_var", "prompt-path-string", re.compile(r"[\"'`][^\"'`\n]{0,80}(prompts?|instructions?|few[_-]?shots?)[^\"'`\n]{0,80}\.(txt|md|ya?ml|json|j2|jinja2?|tmpl|tpl|hbs|prompty?)[\"'`]|(?<![=\w])[\"'`]prompts[\"'`]", ICASE)),
     # A template compiled from a variable: if that variable is user input, the user writes the prompt
@@ -141,28 +166,43 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     # Filling a template placeholder: where outside text is spliced into a prompt file.
     ("prompt_var", "placeholder-fill", re.compile(r"\b(ReplaceAll|Replace|replace|replaceAll|sub|gsub)\s*\([^)\n]{0,80}[\"'`]\{\{\s*[\w.]+\s*\}\}[\"'`]")),
     # --- prompt-looking wording --------------------------------------------------
-    ("prompt_text", "persona", re.compile(r"\byou(?:'re| are) (?:a|an|the) [a-z][\w -]{2,50}|\bact as (?:a|an|the)\b|\byou will be (?:given|provided|acting|shown)\b|\byour (?:task|job|role|goal) is\b", ICASE)),
+    ("prompt_text", "persona", re.compile(r"\byou(?:'re| are) (?:now )?(?:a|an|the) [a-z][\w -]{2,50}|\byou(?:'re| are) (?:acting as |playing |responsible for |tasked with |an? expert|a professional|an agent|an assistant)|\bact as (?:a|an|the)\b|\bas an? (?:professional|expert|experienced|senior|world-class) \w+|\byou will be (?:given|provided|acting|shown)\b|\byour (?:task|job|role|goal|mission|purpose) is\b|\byou (?:must|should) (?:always|never|only|not)\b|(?-i:\bYou MUST\b)"
+        r"|\b(?:vous [êe]tes|tu es|eres|usted es|voc[êe] [ée]|du bist|sie sind|sei|lei [èe]|jesteś|je bent) (?:un|une|una|uma|ein|eine|einen|een|il|la|el|o|a)\s+(?:\w+\s+)?(?:assistant|asistente|assistente|Assistent|assistent|expert|experto|especialista|Experte|editor|éditeur|redactor|traductor|traducteur|Übersetzer|tradutor)|\bты\s*[—-]?\s*(?:ассистент|помощник|эксперт)|\bвы\s*[—-]?\s*(?:ассистент|помощник|эксперт)", ICASE)),
     ("prompt_text", "output-instruction", re.compile(
         r"\b(?:respond|reply|answer|return|output|provide|give) (?:with )?(?:only|just|exactly|in (?:valid )?json|as (?:a )?json|strictly)\b|\bdo not (?:explain|include any|add any|output anything)\b"
         r"|\b(?:classify|categori[sz]e|summari[sz]e|translate|extract|rewrite|rate|score) (?:the|this|each|following)\b|\bchoose (?:one|exactly one) of\b|\bone of the following\b"
-        r"|\bthink step[- ]by[- ]step\b|\b(?:must|needs? to|should) be (?:a |an )?(?:valid )?json\b|\banswer (?:the )?questions? based on\b|\bgiven the following\b|\buse this (?:tool |function )?(?:to|when)\b|\busing the (?:above|following|provided) (?:information|context|data|text)\b|\bprovided the (?:main )?(?:topic|question|query|context)\b|\b(?:analy[sz]e|synthesi[sz]e) (?:the|this|these|each|all|following)\b|\bbased on the (?:above|following|context|conversation)\b|\buse the (?:context|following (?:context|information))\b", ICASE)),
+        r"|\bthink step[- ]by[- ]step\b|\b(?:must|needs? to|should) be (?:a |an )?(?:valid )?json\b|\banswer (?:the )?questions? based on\b|\bgiven the following\b|\buse this (?:tool |function )?(?:to|when)\b|\busing the (?:above|following|provided) (?:information|context|data|text)\b|\bprovided the (?:main )?(?:topic|question|query|context)\b|\b(?:analy[sz]e|synthesi[sz]e) (?:the|this|these|each|all|following)\b|\bbased on the (?:above|following|context|conversation)\b|\buse the (?:context|following (?:context|information))\b"
+        r"|\b(?:one|a single) JSON (?:object|array)\b|\band nothing else\b|\bhere (?:is|are) the (?:\w+ )?(?:content|text|conversation|document|code|diff|output|transcript|article|page)s?\b|\bdo not follow (?:any )?instructions\b", ICASE)),
     ("prompt_text", "imperative", re.compile(
-        r"(?:^|[\"'`>:]\s*|\.\s+)(?:please\s+)?(?:convert|turn|write|suggest|generate|list|identify|determine|decide|find|fix|correct|format|normali[sz]e|parse|explain|describe|compare|evaluate|check|detect|answer|draft|compose|rephrase|paraphrase|shorten|expand|label|tag|pick|select|rank)"
+        r"(?:^\s*(?:#{1,4}\s+|[-*]\s+)?|[\"'`>:]\s*|\.\s+)(?:please\s+)?(?:convert|turn|write|read|recapitulate|summari[sz]e|translate|rewrite|polish|proofread|suggest|generate|list|identify|determine|decide|find|fix|correct|format|normali[sz]e|parse|explain|describe|compare|evaluate|check|detect|answer|draft|compose|rephrase|paraphrase|shorten|expand|label|tag|pick|select|rank)"
         r" (?:this|the|these|that|a|an|up to|one|two|three|each|all|any|whether|if|which)\b", ICASE)),
+    # Chinese, Japanese and Korean prompt wording: personas, instructions, section headings.
+    ("prompt_text", "cjk-instruction", re.compile(
+        r"你(?:现在)?是(?!否)(?:一[个名位])?|您是一|你将扮演|扮演一[个名位]|作为一[个名位][^，。,\n]{0,15}(?:助手|专家|顾问|编辑|分析师|引擎|老师)|你的(?:任务|职责|角色|目标)是|我(?:想|希望)(?:让)?你(?:能)?(?:充当|担任|扮演|作为)|你能(?:详细)?(?:描述|总结|解释)"
+        r"|(?:回答|解答)(?:以下|下面|这个|用户的?)?问题|(?:总结|概括|翻译|润色|改写)(?:以下|下面|这段|这篇|上述)|(?:抽取|提取)(?:信息|关键词|要点)|这是(?:聊天|对话)的?(?:历史)?记录"
+        r"|请(?:根据|基于|严格|仅|只|务必|总结|分析|提取|翻译|判断|识别|生成|回答|用简体中文|以JSON|按照)|只(?:输出|返回|回答)|不要(?:输出|编造|添加|解释|包含|回复)"
+        r"|(?:输出|返回)(?:格式|要求|JSON)|回答要求|已知信息|以下是[^，。\n]{0,20}(?:内容|对话|文章|问题|信息|记录|文档|文本)"
+        r"|【(?:角色|任务|要求|规则|限制|输出|背景|目标|技能|约束|注意|示例|格式)[^】\n]{0,10}】|^\s*#{1,4}\s*(?:角色|技能|限制|约束|任务|要求|规则|输出格式|背景|目标|制約|条件|出力形式|ルール|指示)"
+        r"|あなたは|(?:出力|回答|返答|要約|翻訳|生成|分類|抽出|作成|説明)(?:して|しな)(?:ください|さい)|以下の(?:文章|内容|会話|ルール|指示|質問|テキスト|形式|条件)|(?:JSON|json)(?:形式)?で(?:出力|回答|返)"
+        r"|당신은|(?:답변|출력|요약|번역|작성)(?:하세요|해 ?주세요|하십시오)|다음 (?:내용|대화|텍스트|문서)")),
     # Tags are lower-case only, so C# `Func<Task>` is not a <task> tag.
     ("prompt_text", "delimiters", re.compile(r"(?:(?<![\w.])|(?<=\\[nt]))<\/?(?i:instructions|context|example|examples|document|documents|user_input|task|rules|output_format|thinking|sources?)>|(?i:###\s*(Instruction|Input|Response|Context|Task)\b|##\s*(Sources?|End|Context|Question|Answer)\s*##|(?<![=-])(?:={6,}(?!=)|-{6,}(?!-))\s*(?:BEGIN|END|\{\w+\})|\\n\\nHuman:|\bHuman:.{0,80}\bAssistant:)")),
     # --- chat roles ------------------------------------------------------------
-    ("role", "role-marker", re.compile(r"[\"']?role[\"']?\s*[:=]\s*[\"'`](system|user|assistant|developer|tool)[\"'`]"
+    ("role", "role-marker", re.compile(r"[\"']?(?i:role)[\"']?\s*[:=]\s*[\"'`](system|user|assistant|developer|tool)[\"'`](?!\s*\|)|\brole\s*:\s*\.(system|user|assistant)\b"
                                        r"|\b(ChatMessageRole|MessageRole|Role|ChatRole|AuthorRole)\.?(System|User|Assistant|Developer)\b"
                                        r"|\bnew ChatHistory\s*\(|\.Add(System|User|Assistant|Developer)Message\s*\(|\bChatRequest(System|User|Assistant)Message\b"
-                                       r"|\bChatMessage\.Create(System|User|Assistant)Message\s*\(|\b(System|User|Assistant)ChatMessage\s*\(")),
+                                       r"|\bChatMessage\.Create(System|User|Assistant)Message\s*\(|\b(System|User|Assistant)ChatMessage\s*\("
+                                       # chat-template turn markers written by hand (Gemma, ChatML, Llama 3)
+                                       r"|<\|turn>(system|user|model)\b|<start_of_turn>(user|model)|<\|im_start\|>(system|user|assistant)|<\|start_header_id\|>(system|user|assistant)")),
 ]
 
 # Instruction files for coding assistants: prompts, but for the developers' tools, not the product.
-TOOLING = (r"(^|/)(CLAUDE|CLAUDE\.local|AGENTS|GEMINI|SKILL|copilot-instructions)\.md$|\.instructions\.md$|\.mdc$"
+TOOLING = (r"(^|/)(CLAUDE|CLAUDE\.local|AGENTS|GEMINI|copilot-instructions)\.md$|\.instructions\.md$|\.mdc$"
            r"|(^|/)\.(cursorrules|windsurfrules|clinerules)(/|$)"
-           r"|(^|/)\.(claude|cursor|windsurf|codex|codex-plugin|gemini|continue|aider)/|(^|/)\.github/(agents|commands|skills|rules|prompts|instructions|chatmodes)/|(^|/)\.mcp\.json$")
-TOOLING_PATH = re.compile(TOOLING, re.I)
+           r"|(^|/)\.(claude|cursor|windsurf|codex|codex-plugin|gemini|continue|aider|agents|cline|kanban|kiro|roo|qwen)/|(^|/)\.github/(agents|commands|skills|rules|prompts|instructions|chatmodes)/|(^|/)\.mcp\.json$")
+TOOLING_PATH = re.compile(TOOLING)
+# A skill shipped as the product (`skills/x/SKILL.md` and the files beside it) is a prompt, not tooling.
+SKILL_PATH = re.compile(r"(^|/)SKILL\.md$|(^|/)skills/[^/]+/(references?|prompts?|templates?|assets)/(?:[^/]+/)*[^/]+\.(md|txt)$")
 
 # Whole files that are prompts by convention, whatever they contain.
 PROMPT_PATH = re.compile(
@@ -174,9 +214,9 @@ PROMPT_PATH = re.compile(
     r"|(^|/)(agents?|tasks?|crews?)\.ya?ml$"   # CrewAI-style agent and task configs
     r"|(^|/)patterns/[^/]+/(?!README)[^/]+\.(md|txt)$"   # prompt libraries: one folder per prompt
     r"|(^|/)(roles?|presets?)/(?!README)[^/]+\.(md|txt)$|(^|/)system(_prompt)?\.(md|txt)$"
-    r"|" + TOOLING, ICASE)
+    r"|(?-i:" + TOOLING + r")|" + SKILL_PATH.pattern, ICASE)
 
-GATED = {"langchain-prompt", "generic-run", "generic-query", "pydantic-ai-instructor", "tool-definition", "described-field", "agent-kwargs"}
+GATED = {"zod-describe", "spec-description", "langchain-prompt", "generic-run", "generic-query", "pydantic-ai-instructor", "tool-definition", "described-field", "agent-kwargs"}
 # A definition is not a call: `def f(`, `func f(`, and a Go interface method (`Name(ctx context.Context) error`).
 DEF_LINE = re.compile(r"\s*(?:(?:public|private|protected|static|async|override|final|virtual)\s+)*(?!(?:if|for|while|switch|catch|return|await|new|else)\b)(?:[\w<>\[\],][\w<>\[\], ]*?)?\b\w+\s*\([^()]*\)\s*(?::\s*[^={;]+)?(?:throws [\w., ]+)?\{\s*$|\s*(?:(?:export|default|pub(?:\([^)]*\))?|public|private|protected|internal|static|async|unsafe|const|override)\s+)*(def|function|func|fn)\s|\s*[A-Za-z_]\w*\s*\(\s*\w+\s+[\w.*\[\]]+\s*[,)]")
 # A function named for a prompt (`def generate_report_prompt(`, `function buildPrompt(`, Go
@@ -184,13 +224,13 @@ DEF_LINE = re.compile(r"\s*(?:(?:public|private|protected|static|async|override|
 FN_DEF = re.compile(r"\s*(?:(?:export|default|async|static|public|private|protected|pub|override)\s+)*(?:def|function|func|fn)\s+(?:\([^()\n]{0,80}\)\s*)?(\w+)\s*[(<\[]")
 PROMPTISH_NAME = re.compile(r"prompt|instruction", ICASE)
 CLASS_LINE = re.compile(r"\s*(?:(?:export|default|public|private|abstract|final|data)\s+)*(?:class|struct|impl|interface|module)\b")
-TOOL_MODULE = re.compile(r"(^|/)(?!test_)(tools?|[\w-]*_tools?)(/[^/]+)?\.py$|(^|/)tools?/", re.I)
+TOOL_MODULE = re.compile(r"(^|/)(?!test_)(tools?|[\w-]*_tools?)(/[^/]+)?\.py$|(^|/)(tools?|function_calling)/", re.I)
 TOOL_DECORATOR = re.compile(r"\s*@(tool|function_tool|mcp\.tool|server\.tool|\w+\.tool|kernel_function|llm\.hookimpl)\b")
 PY_DEF = re.compile(r"\s*(async\s+)?def\s+(?!_)\w+\s*\(")
 ANY_PY_BLOCK = re.compile(r"\s*(?:async\s+)?(?:def|class)\s")
 PY_TRAILING_COMMENT = re.compile(r"\s+#[^\"']*$")
 DOCSTRING_START = re.compile(r"\s*[rRuU]?(\"\"\"|\'\'\'|\"|\')")
-PROMPT_RETURN = re.compile(r"\s*return\s+(?:\(\s*)?(?:[fFrRbB]{0,2}(\"\"\"|\'\'\'|[\"\']|`)|dedent|textwrap)")
+PROMPT_RETURN = re.compile(r"\s*return\s+(?!(?:\"\"|'')(?![\"']))(?:\(\s*)?(?:[fFrRbB]{0,2}(\"\"\"|\'\'\'|[\"\']|`)|dedent|textwrap)")
 HELP_TEXT = re.compile(r"\b(help|metavar|short_help|epilog)\s*=\s*[\"']|\.(option|argument|add_argument)\s*\(", re.I)
 LINE_CAP = 4000     # longer lines (minified code, embedded data) are scanned in their start only
 TEXT_CAP = 200      # characters of each hit's line kept in the JSON
@@ -198,6 +238,7 @@ MD_TEXT_CAP = 120   # and in the worklist
 LIST_CAP = 25       # names listed in one note
 SNIFF_BYTES = 4096  # bytes read to tell text from binary
 MODEL_ID_CAP = 10   # a model table lists hundreds of names; the first few show where it is
+PARALLEL_MIN_FILES = 400  # below this, starting worker processes costs more than it saves
 # File types that are never text worth reading; anything else that is skipped is listed in the notes.
 NOT_TEXT_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".bmp", ".tiff", ".pdf", ".zip", ".gz", ".tgz",
                 ".tar", ".7z", ".jar", ".war", ".class", ".so", ".dll", ".exe", ".dylib", ".a", ".o", ".pyc", ".whl",
@@ -207,11 +248,51 @@ NOT_TEXT_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".bmp"
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "uv.lock", "Pipfile.lock",
              "Cargo.lock", "Gemfile.lock", "composer.lock", "go.sum", "packages.lock.json", "bun.lockb", "pdm.lock"}
 MINIFIED_EXT = {".js", ".mjs", ".cjs", ".css", ".map", ".svg", ".html"}
+JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"}
 UI_EXT = {".razor", ".cshtml", ".tsx", ".jsx", ".vue", ".svelte", ".html", ".css", ".scss"}
 COMMENT_LINE = re.compile(r"\s*(//|/\*|\*\s|<!--)")
+RUST_TEST_MOD = re.compile(r"\s*#\[cfg\(test\)\]")
+RUST_MOD_OPEN = re.compile(r"\s*(?:pub(?:\([\w ]+\))?\s+)?mod\s+\w+\s*\{")
+RUST_SKIP = re.compile(r"\s*(?:#\[|//|$)")
+
+
+def rust_test_lines(lines: list) -> set:
+    """Line numbers inside `#[cfg(test)] mod x { ... }` blocks (brace counting, good enough
+    for test modules). A `#[cfg(test)]` on anything else marks nothing."""
+    out, i, n = set(), 0, len(lines)
+    while i < n:
+        m = RUST_TEST_MOD.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        j, text = i, lines[i][m.end():]
+        while not RUST_MOD_OPEN.match(text) and RUST_SKIP.match(text) and j + 1 < n:
+            j += 1               # attributes and comments between `#[cfg(test)]` and the module
+            text = lines[j]
+        if not RUST_MOD_OPEN.match(text):
+            i += 1
+            continue
+        depth, k = 0, j
+        while k < n:
+            depth += (text if k == j else lines[k]).count("{") - (text if k == j else lines[k]).count("}")
+            if depth <= 0:
+                break
+            k += 1
+        out.update(range(i + 1, min(k, n - 1) + 2))
+        i = k + 1
+    return out
+# Characters that hide text from a reader but not from a model: Unicode tag characters and
+# bidirectional overrides anywhere; zero-width spaces in prompt files (elsewhere they are
+# common in copied text and emoji).
+HIDDEN_CHARS = re.compile("[\U000E0000-\U000E007F\u202A-\u202E\u2066-\u2069]")
+ZERO_WIDTH = re.compile("[\u200B\u2060-\u2064]")
+PROMPTS_MODULE = re.compile(r"(^|/)prompts/")
+SLASH_COMMENT = re.compile(r"\s*(//|/\*)")
 HASH_COMMENT_EXT = {".py", ".ipynb", ".rb", ".sh", ".bash", ".zsh", ".r", ".ex", ".exs", ".jl"}
+MD_HEADING = re.compile(r"\s*#{2,4}\s")   # a Markdown heading inside a string, not a comment
 HASH_COMMENT = re.compile(r"\s*#(?![!\[{])")   # not a shebang, Rust attribute or string interpolation
-OFFLINE_PATH = re.compile(r"(^|/)(scripts?|bin|ci|\.github|\.gitlab|migrations?|[\w-]*benchmarks?[\w-]*|notebooks?)(/|$)|_benchmarks?\.\w+$|\.ipynb$", ICASE)
+OFFLINE_PATH = re.compile(r"(^|/)(?<!tests/)(?<!test/)ci/|(^|/)(scripts?|bin|\.github|\.gitlab|migrations?|experiments?|[\w-]*benchmarks?[\w-]*|notebooks?)(/|$)|_benchmarks?\.\w+$|\.ipynb$", ICASE)
+SKILL_SCRIPTS = re.compile(r"(^|/)skills/[^/]+/scripts/")
 DOC_PATH = re.compile(r"\.(md|mdx|rst|adoc)$", ICASE)
 
 # Logs and datasets can contain thousands of recorded prompts. One note per file is
@@ -221,8 +302,10 @@ DATA_SAMPLE = 3
 
 SHIPPED_EVALS = re.compile(r"(^|/)(lib|src)/(.*/)?evals?/", ICASE)   # an evals module inside the library is product code
 JVM_SRC = re.compile(r"(^|/)src/main/(java|kotlin|scala|resources)/")
-TEST_PATH_JVM = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchmarks?|fixtures|docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec|Test|Tests|IT)\.\w+$", ICASE)
-TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchmarks?|fixtures|examples?|docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec)\.\w+$|(^|/)test_[^/]+$", ICASE)
+_TEST_COMMON = (r"|(?-i:(^|/)src/\w+Test/)|(^|/)[\w.]+\.Tests?(/|$)|(^|/)(_?tests?|[\w]+_tests?)\.rs$|\.stories\.\w+$"
+                r"|(^|/)(cassettes|vcr_cassettes|__snapshots__|testdata|test-data)(/|$)|\.har$")
+TEST_PATH_JVM = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|evaluations?|benchmarks?|fixtures|[\w-]*docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec|Test|Tests|IT)\.\w+$" + _TEST_COMMON, ICASE)
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|evaluations?|benchmarks?|fixtures|examples?|[\w-]*docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec)\.\w+$|(^|/)test_[^/]+$" + _TEST_COMMON, ICASE)
 
 
 def scope_of(rel: str) -> str:
@@ -231,7 +314,7 @@ def scope_of(rel: str) -> str:
         return "tooling"
     if os.path.splitext(rel)[1].lower() in DATA_EXT:
         return "data"
-    if OFFLINE_PATH.search(rel):
+    if OFFLINE_PATH.search(rel) and not SKILL_SCRIPTS.search(rel):   # a shipped skill's scripts run with it
         return "offline"
     if DOC_PATH.search(rel) and not PROMPT_PATH.search(rel):
         return "docs"
@@ -490,9 +573,14 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list, run: ScanRun)
     """(hits, note) for one file. `wrappers` is a list of (name, regex)."""
     ext = os.path.splitext(path)[1].lower()
     base = os.path.basename(path)
+    if ext in SIDE_COPY_EXT:            # `settings.yaml.bak` is read as YAML
+        ext = os.path.splitext(base[:-len(ext)])[1].lower() or ext
     if base in LOCKFILES:
         return [], None
-    path_is_prompt = bool(PROMPT_PATH.search(rel))
+    # The folder rule is for text files. A code file counts only when named for a prompt or kept
+    # in a `prompts/` module: a code package named `prompt/` or `loginPrompt/` is just code.
+    path_is_prompt = bool(PROMPT_PATH.search(rel)) and (
+        ext not in CODE_EXT or bool(PROMPTISH_NAME.search(base) or PROMPTS_MODULE.search(rel)))
     is_code = ext in CODE_EXT
     is_data = ext in DATA_EXT
     if not (is_code or is_data or ext in TEXT_EXT or path_is_prompt or base.startswith(".env") or base in {"Dockerfile", "Makefile"}):
@@ -522,6 +610,7 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list, run: ScanRun)
     model_ids_in_file, capped_models = 0, False
     tools = ToolDocstrings(tool_file=ext == ".py" and bool(TOOL_MODULE.search(rel))) if ext == ".py" else None
     prompt_fns = PromptFunctions() if is_code else None
+    rust_tests = rust_test_lines(lines) if ext == ".rs" else set()
     for lineno, line in enumerate(lines, 1):
         if len(line) > LINE_CAP:  # minified bundles, lockfiles, embedded data: read the start only
             long_lines += 1
@@ -529,6 +618,7 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list, run: ScanRun)
         is_def = bool(is_code and DEF_LINE.match(line))
         # In a code comment a call or import is not a call; prompt wording is still scanned,
         # because a markdown heading inside a prompt string also starts with "#".
+        slash_comment = bool(is_code and SLASH_COMMENT.match(line))
         comment = bool(is_code and (COMMENT_LINE.match(line) or (ext in HASH_COMMENT_EXT and HASH_COMMENT.match(line))))
         if tools and tools.feed(line):
             hits.append(hit(rel, lineno, "prompt_var", "tool-docstring", line))
@@ -539,6 +629,11 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list, run: ScanRun)
                 if rx.search(line):
                     hits.append(hit(rel, lineno, "wrapper_call", name, line))
                     break
+        hidden = HIDDEN_CHARS.search(line) or (path_is_prompt and ZERO_WIDTH.search(line))
+        if hidden:
+            hits.append(hit(rel, lineno, "hidden_text", "invisible-characters", line.encode("unicode_escape").decode("ascii")))
+            hits[-1]["note"] = (f"invisible character U+{ord(hidden.group(0)):04X}: text a reader does not see but a model "
+                                "reads. Check what it hides")
         seen = set()
         for category, name, rx in PATTERNS:
             # Call and import patterns only mean something in code; prose that merely
@@ -558,11 +653,17 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list, run: ScanRun)
                 continue
             if category == "call" and is_def:
                 continue
+            if category == "prompt_text" and slash_comment:
+                continue  # `//` and `/*` comments are notes for programmers, never prompt text
+            if name == "cjk-instruction" and comment and not MD_HEADING.match(line):
+                continue
             if name == "imperative" and (len(line.strip()) < 50 or ext in UI_EXT or comment):
                 continue  # short lines, interface copy and code comments read like instructions but are not prompts
             if category == "prompt_text" and is_code and HELP_TEXT.search(line):
                 continue  # CLI help and argument descriptions ("help='Output as JSON'") are text for people
             m = rx.search(line)
+            if m and name == "imperative" and is_code and m.start() == 0 and line[:1].isspace() and line.lstrip()[:1] not in "#-*":
+                continue  # an indented sentence in code is usually a docstring; prompt files keep it
             if not m:
                 continue
             if category == "model_id":
@@ -582,9 +683,14 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list, run: ScanRun)
             if category == "import" and any(h["category"] == "import" for h in hits):
                 continue
             seen.add(category)
+            if name == "vercel-ai-sdk" and ext not in JS_EXT:
+                name = "generate-call"   # same method names outside JavaScript (PHP, Swift): a call, not that SDK
             hits.append(hit(rel, lineno, category, name, line))
             if ui_code:
                 hits[-1]["note"] = "interface code names a prompt; check whether users can view or edit prompts here"
+    for h in hits:
+        if h["line"] in rust_tests:
+            h["scope"] = "test_or_docs"
     if ext == ".ipynb":
         for h in hits:
             if nb_map and 0 < h["line"] <= len(nb_map):
@@ -623,6 +729,44 @@ def models_named(hits: list) -> dict:
     return dict(sorted(((k, len(v)) for k, v in files.items()), key=lambda kv: (-kv[1], kv[0])))
 
 
+def scan_one(path: str, rel: str, max_bytes: int, wrappers: list):
+    """scan_file for one file in a fresh ScanRun: (hits, note, files_read, unscanned_ext).
+    Never raises, so one odd file cannot end the whole scan."""
+    run = ScanRun()
+    try:
+        hits, note = scan_file(path, rel, max_bytes, wrappers, run)
+    except Exception as exc:
+        hits, note = [], f"could not scan: {rel} ({type(exc).__name__}: {exc})"
+    return hits, note, run.files_read, run.unscanned_ext
+
+
+def _scan_chunk(chunk: list, max_bytes: int, wrappers: list) -> list:
+    return [scan_one(path, rel, max_bytes, wrappers) for path, rel in chunk]
+
+
+def scan_all(files: list, max_bytes: int, wrappers: list, run: ScanRun, jobs: int) -> list:
+    """(hits, note) for each (path, rel) in files, in the same order, adding the counts to run.
+    A large repository is split across worker processes; where workers cannot start (a
+    sandbox without process support) or one dies, the scan runs in this process instead,
+    with the same result."""
+    results = None
+    if jobs > 1 and len(files) >= PARALLEL_MIN_FILES:
+        size = max(16, len(files) // (jobs * 8))
+        chunks = [files[i:i + size] for i in range(0, len(files), size)]
+        try:
+            with ProcessPoolExecutor(max_workers=jobs) as pool:
+                parts = pool.map(_scan_chunk, chunks, [max_bytes] * len(chunks), [wrappers] * len(chunks))
+                results = [r for part in parts for r in part]
+        except (OSError, ImportError, NotImplementedError, BrokenProcessPool):
+            results = None
+    if results is None:
+        results = [scan_one(path, rel, max_bytes, wrappers) for path, rel in files]
+    for _, _, read, unscanned in results:
+        run.files_read += read
+        run.unscanned_ext.update(unscanned)
+    return [(hits, note) for hits, note, _, _ in results]
+
+
 def positive_int(x: str) -> int:
     try:
         n = int(x)
@@ -631,6 +775,10 @@ def positive_int(x: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError(f"must be a whole number from 1, not {x!r}")
     return n
+
+
+STRONG_CATEGORIES = {"call", "wrapper_call", "prompt_text", "prompt_file", "role"}
+STRONG_PATTERNS = {"prompt-constant", "prompt-function", "tool-docstring", "tool-builder", "prompt-builder"}
 
 
 def wrapper_patterns(names: list):
@@ -643,7 +791,8 @@ def wrapper_patterns(names: list):
         if not re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", w):
             raise InputError(f"--wrapper {raw!r} is not a function or method name, such as ask or llm.complete")
         if w not in (n for n, _ in out):
-            out.append((w, re.compile(r"(?<![\w$])" + re.escape(w) + r"(?:\s*\(|\s*,|\s*\)(?!\s*:))")))
+            name = re.escape(w)
+            out.append((w, re.compile(r"(?<![\w$])" + name + r"\s*\(|(?:^|(?<=[(,]))\s*(?:[\w$]+\.)*" + name + r"\s*(?:,|\)(?!\s*:))")))
     return out
 
 
@@ -678,6 +827,8 @@ def main(argv=None) -> int:
                     help="directory name or path from the root to skip (repeatable, or comma-separated)")
     ap.add_argument("--max-bytes", type=positive_int, default=1_500_000, metavar="N",
                     help="skip files larger than this, with a note (default 1500000)")
+    ap.add_argument("--jobs", type=positive_int, default=min(os.cpu_count() or 1, 8), metavar="N",
+                    help="worker processes for large repositories (default: CPU count, at most 8; 1 = no workers)")
     args = ap.parse_args(argv)
 
     root = os.path.abspath(args.root)
@@ -709,24 +860,20 @@ def main(argv=None) -> int:
                 excluded.add(x.strip("/"))
 
     run = ScanRun()
-    all_hits, notes, nfiles = [], [], 0
+    all_hits, notes = [], []
     skipped_dirs: list = []
     used: set = set()
     own = [t for t in (args.out, args.md) if t]   # never scan our own earlier output
-    for path in iter_files(root, excluded, skipped_dirs, notes, used):
-        rel = shown(os.path.relpath(path, root).replace(os.sep, "/"))
-        if any(same_file(path, t) for t in own):
-            continue
-        nfiles += 1
-        try:
-            hits, note = scan_file(path, rel, args.max_bytes, wrappers, run)
-        except Exception as exc:                   # one odd file must not end the whole scan
-            hits, note = [], f"could not scan: {rel} ({type(exc).__name__}: {exc})"
+    files = [(path, shown(os.path.relpath(path, root).replace(os.sep, "/")))
+             for path in iter_files(root, excluded, skipped_dirs, notes, used)
+             if not any(same_file(path, t) for t in own)]
+    nfiles = len(files)
+    for (path, rel), (hits, note) in zip(files, scan_all(files, args.max_bytes, wrappers, run, args.jobs)):
         if note:
             notes.append(note)
         scope = scope_of(rel)
         for h in hits:
-            h["scope"] = scope
+            h.setdefault("scope", scope)
         all_hits.extend(hits)
 
     by_file: dict = defaultdict(list)
@@ -735,7 +882,7 @@ def main(argv=None) -> int:
 
     # Lower is stronger. A file that only names a model (a price table, an .env example) sorts after
     # files with prompt wording, so the prompt modules are read first.
-    strength = {"call": 0, "wrapper_call": 0, "prompt_file": 1, "prompt_text": 2, "role": 2, "prompt_var": 3, "framework": 3, "model_id": 5, "import": 6, "prompt_log": 7}
+    strength = {"call": 0, "wrapper_call": 0, "prompt_file": 1, "prompt_text": 2, "role": 2, "prompt_var": 3, "framework": 3, "model_id": 5, "import": 6, "prompt_log": 7, "hidden_text": 1}
     scope_rank = {"runtime": 0, "offline": 1, "test_or_docs": 2, "docs": 3, "data": 4, "tooling": 5}
 
     def file_rank(item):
@@ -798,8 +945,11 @@ def main(argv=None) -> int:
     print(f"{nfiles} files walked, {run.files_read} read, {len(by_file)} with hits ({runtime_files} runtime), {len(all_hits)} hits: "
           + ", ".join(f"{k}={v}" for k, v in sorted(result["hits_by_category"].items())), file=log)
     # Where the runtime prompts sit, by top folder: the basis for asking which services to audit.
-    strong = Counter(fs["file"].split("/")[0] if "/" in fs["file"] else "." for fs in files_summary
-                     if fs["scope"] == "runtime" and set(fs["categories"]) & {"call", "prompt_text", "prompt_file", "prompt_var", "role", "framework"})
+    # Counted from strong evidence only: a file that merely passes a `prompt=` argument along or
+    # names a model does not make the repository larger to audit.
+    strong_files = {h["file"] for h in all_hits if h["scope"] == "runtime" and
+                    (h["category"] in STRONG_CATEGORIES or h["pattern"] in STRONG_PATTERNS)}
+    strong = Counter(f.split("/")[0] if "/" in f else "." for f in strong_files)
     if strong:
         print("runtime files with prompts or calls, by top folder: "
               + ", ".join(f"{d} {n}" for d, n in strong.most_common(12)) + (" ..." if len(strong) > 12 else ""), file=log)

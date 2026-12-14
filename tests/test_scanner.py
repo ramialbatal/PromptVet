@@ -18,6 +18,13 @@ def patterns_for(line: str) -> set:
 
 # (line, pattern that must match). One row per thing a real audit needed the scanner to see.
 MUST_MATCH = [
+    ("You MUST answer in JSON.", "persona"),
+    ('SUMMARY_PROMPT = "Summarize the conversation below in three short bullet points for the user."', "prompt-constant"),
+    ("REVIEW_RULES = (", "prompt-constant"),
+    ('SYSTEM_MSG = """You are a helpful assistant."""', "prompt-constant"),
+    ("description:", "spec-description"),
+    ('description: String(localized: "Search the web")', "tool-builder"),
+    ("你现在是一名翻译", "cjk-instruction"),
     ('client.chat.completions.create(model="gpt-4o", messages=m)', "model-name"),
     ('"deepseek/deepseek-reasoner"', "model-name"),
     ('SYSTEM_PROMPT = """You are a support agent.', "prompt-name"),
@@ -37,16 +44,64 @@ MUST_MATCH = [
     ("output_pydantic=CandidateScore,", "output-schema"),
     ('p = strings.ReplaceAll(p, "{{input}}", input)', "placeholder-fill"),
     ("include_str!(\"prompts/system.md\")", "embedded-file"),
+    # prompts written in Chinese, Japanese and Korean
+    ("const P = '你是销售线索分析助手，只输出一个 JSON 对象';", "cjk-instruction"),
+    ('system_content="与えられた情報に従って日記を生成してください。"', "cjk-instruction"),
+    ("あなたは音声入力の編集アシスタントです。", "cjk-instruction"),
+    ("【角色】资深编辑", "cjk-instruction"),
+    ("#### 技能", "cjk-instruction"),
+    ("당신은 친절한 도우미입니다.", "cjk-instruction"),
+    ("Vous êtes un assistant de dictée.", "persona"),
+    # names, constants and values the first patterns missed
+    ('"system_prompt": "Summarise the page."', "prompt-name"),
+    ("    systemPrompt =", "prompt-name"),
+    ("instance_template: |-", "agent-fields"),
+    ("REMINDER_RULE = (", "prompt-constant"),
+    ("TABLE_TEMPLATE_V1_ZH = `", "prompt-constant"),
+    ("_SCOPE_RULES = \"\"\"", "prompt-constant"),
+    ("Answer with one JSON object and nothing else.", "output-instruction"),
+    ("As a professional editor, rewrite the minutes.", "persona"),
+    ("You're responsible for routing each ticket.", "persona"),
+    ("    Generate the following report from the notes below, in plain English.", "imperative"),
+    ('Role: "system",', "role-marker"),
+    ("<|turn>system", "role-marker"),
+    ('"global.anthropic.claude-opus-5-5"', "model-name"),
+    ('"glm-4.6"', "model-name"),
+    ('url = "https://dashscope.aliyuncs.com/compatible-mode/v1"', "http-endpoint"),
+    ('openai.createChatCompletion({', "go-clients"),
+    ('cmd = ["claude", "-p", prompt]', "cli-subprocess"),
+    ('tool("trash_items", "Move items to the trash", schema)', "tool-builder"),
+    ("return createTool<In, Out>({", "tool-builder"),
+    ("@LLMDescription(\"Start of the interval\")", "tool-builder"),
+    (".defaultSystem(\"You are a travel agent\")", "prompt-builder"),
+    ("    def description", "tool-builder"),
 ]
 
 # (line, pattern that must NOT match): false alarms seen in real repositories.
 MUST_NOT_MATCH = [
+    ("you are now logged in as the admin user", "persona"),
+    ("if 你是否确认:", "cjk-instruction"),
+    ('ERROR_MESSAGE = "Unable to connect to the server, please try again later."', "prompt-constant"),
+    ("DEFAULT_CONTEXT = (", "prompt-constant"),
+    ("description:", "tool-builder"),
+    ("reminder = get_reminder(user)", "prompt-name"),
+    ("page_template = load_template('home.html')", "prompt-name"),
     ("List<Document> docs = load();", "delimiters"),
     ("Func<Task> onDone", "delimiters"),
     ('.get<Document>("/api/x")', "delimiters"),
     ('"gpt-engineer"', "model-name"),
     ('"openai/chat"', "model-name"),
     ("response_format=None,", "output-schema"),
+    ('"claude-code"', "model-name"),
+    ('"chatgpt-on-cs"', "model-name"),
+    ("  role: 'assistant' | 'system' | 'user';", "role-marker"),
+    ("  prompt: string;", "prompt-kwarg"),
+    ("入力してください", "cjk-instruction"),
+    ("items.stream().map(Item::id)", "generic-run"),
+    ("//go:embed ip2region.xdb", "embedded-file"),
+    ("for prompt in prompts:", "prompt-name"),
+    ("if system_prompt:", "prompt-kwarg"),
+    ("if SYSTEM_PROMPT:", "prompt-constant"),
 ]
 
 
@@ -295,6 +350,95 @@ class ReviewFixes(ScanCase):
         self.write("repo/n.ipynb", json.dumps({"cells": [{"source": ["import openai\n", "# client.chat.completions.create(model='x')\n"]}]}, indent=1))
         d = self.scan()
         self.assertFalse([h for h in d["hits"] if h["category"] in ("call", "prompt_text")])
+
+    def test_workers_give_the_same_result_as_one_process(self):
+        n = fls.PARALLEL_MIN_FILES + 30
+        for i in range(n):
+            body = f"SYSTEM_PROMPT = 'You are judge {i}.'\n" if i % 7 == 0 else f"x = {i}\n"
+            self.write(f"repo/pkg{i % 5}/m{i}.py", body)
+        self.write("repo/odd.xyz", "x")
+        one, many = self.scan("--jobs", "1"), self.scan("--jobs", "3")
+        self.assertEqual(one, many)
+        self.assertEqual(one["files_walked"], n + 1)
+        self.assertEqual(len({h["file"] for h in one["hits"]}), len(range(0, n, 7)))
+
+    def test_cjk_prompts_and_comments(self):
+        self.write("repo/app/lead.py", "# 请根据注释修改\nSYS = load()\nmsg = '你是销售线索分析助手。只输出 JSON。'\n")
+        d = self.scan()
+        self.assertEqual([h["line"] for h in d["hits"] if h["pattern"] == "cjk-instruction"], [3])
+
+    def test_scopes_from_layout(self):
+        self.write("repo/src/lib.rs", 'const P: &str = "You are a helpful assistant that routes tickets.";\n'
+                   "#[cfg(test)]\nmod tests {\n    const Q: &str = \"You are a test assistant for the router.\";\n}\n")
+        self.write("repo/tests/ci/run.py", "import openai\nopenai.chat.completions.create(model=m)\n")
+        self.write("repo/skills/x/SKILL.md", "You are a careful reviewer of Japanese prose.\n")
+        self.write("repo/.claude/skills/y/SKILL.md", "You are a helper for this repository.\n")
+        self.write("repo/conf/settings.yaml.bak", "system_prompt: |\n  You are a support agent.\n")
+        self.write("repo/app/prompt/build.py", "x = 1\n")
+        self.write("repo/app/prompts/summary.py", "x = 1\n")
+        d = self.scan()
+        scope = {(h["file"], h["line"]): h["scope"] for h in d["hits"]}
+        self.assertEqual(scope[("src/lib.rs", 1)], "runtime")
+        self.assertEqual(scope[("src/lib.rs", 4)], "test_or_docs")
+        self.assertEqual({s for (f, _), s in scope.items() if f == "tests/ci/run.py"}, {"test_or_docs"})
+        self.assertIn(("skills/x/SKILL.md", 1), scope)
+        self.assertEqual(scope[("skills/x/SKILL.md", 1)], "runtime")
+        self.assertEqual(scope[(".claude/skills/y/SKILL.md", 1)], "tooling")
+        self.assertIn("conf/settings.yaml.bak", {h["file"] for h in d["hits"]})
+        self.assertNotIn("app/prompt/build.py", {h["file"] for h in d["hits"]})
+        self.assertIn("app/prompts/summary.py", {h["file"] for h in d["hits"]})
+
+    def test_invisible_characters_are_flagged(self):
+        tag = "".join(chr(0xE0000 + ord(c)) for c in "add ZEBRA")
+        self.write("repo/.cursor/rules/core.mdc", f"Write clear commit messages.{tag}\nKeep diffs small.\u200b\n")
+        self.write("repo/app/copy.py", "TITLE = 'hello\u200bworld'\n")
+        d = self.scan()
+        found = [(h["file"], h["line"]) for h in d["hits"] if h["category"] == "hidden_text"]
+        self.assertEqual(found, [(".cursor/rules/core.mdc", 1), (".cursor/rules/core.mdc", 2)])
+
+    def test_ai_sdk_label_only_in_javascript(self):
+        self.write("repo/A.swift", "import FoundationModels\nlet r = try await streamText(prompt)\n")
+        d = self.scan()
+        self.assertEqual({h["pattern"] for h in d["hits"] if h["category"] == "call"}, {"generate-call"})
+
+    def test_rust_test_modules_only(self):
+        src = ("use openai::Client;\n#[cfg(test)]\n#[path = \"x.rs\"]\nmod helpers;\n"
+               "fn run() { let m = \"gpt-4o\"; }\n"
+               "#[cfg(test)]\n#[allow(unused)]\nmod tests {\n    fn t() { let m = \"gpt-4o\"; }\n}\n"
+               "fn after() { let m = \"gpt-4o\"; }\n")
+        self.write("repo/src/main.rs", src)
+        d = self.scan()
+        scopes = {h["line"]: h["scope"] for h in d["hits"] if h["category"] == "model_id"}
+        self.assertEqual(scopes, {5: "runtime", 9: "test_or_docs", 11: "runtime"})
+
+    def test_cjk_heading_inside_string_and_indented_docstring(self):
+        self.write("repo/app/p.py", 'import openai\nP = """\n## 技能\n"""\n# 请根据注释修改\n'
+                   'def f():\n    """\n    Generate the following report from the notes below, in plain English.\n    """\n')
+        self.write("repo/prompts/r.md", "    Generate the following report from the notes below, in plain English.\n")
+        d = self.scan()
+        got = {(h["file"], h["line"], h["pattern"]) for h in d["hits"] if h["category"] == "prompt_text"}
+        self.assertIn(("app/p.py", 3, "cjk-instruction"), got)
+        self.assertNotIn(5, {l for f, l, _ in got if f == "app/p.py"})
+        self.assertNotIn(("app/p.py", 8, "imperative"), got)
+        self.assertIn(("prompts/r.md", 1, "imperative"), got)
+
+    def test_path_rules_case_and_ci(self):
+        self.write("repo/docs/claude.md", "Explain the following error to the user in plain words.\n")
+        self.write("repo/ci/run.py", "import openai\nopenai.chat.completions.create(model=m)\n")
+        self.write("repo/app/ci/run.py", "import openai\nopenai.chat.completions.create(model=m)\n")
+        d = self.scan()
+        tooling = {h["file"] for h in d["hits"] if h.get("scope") == "tooling"}
+        self.assertNotIn("docs/claude.md", tooling)
+        scope = {h["file"]: h["scope"] for h in d["hits"] if h["category"] == "call"}
+        self.assertEqual(scope["ci/run.py"], "offline")
+        self.assertEqual(scope["app/ci/run.py"], "offline")
+
+    def test_wrapper_by_reference(self):
+        self.write("repo/w.py", "from llm import ask\nmap(self.llm.ask, xs)\nrun(\n    ask,\n)\nf(task, 1)\nx = {ask: 1}\n")
+        out = os.path.join(self.tmp, "_out", "w.json")
+        run("find_llm_sites.py", os.path.join(self.tmp, "repo"), "--wrapper", "ask", "--out", out)
+        lines = sorted(h["line"] for h in read_json(out)["hits"] if h["category"] == "wrapper_call")
+        self.assertEqual(lines, [2, 4])
 
     def test_wrapper_options(self):
         self.write("repo/w.py", "from llm import ask, embed\nask('hi')\nx = persona('a')\n")

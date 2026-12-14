@@ -26,8 +26,9 @@ jargon, and who has two minutes. If they would have to ask "what does that mean?
 1. **Say what happens, to whom.** "A scanned document can set its own filing date" is
    a finding. "Unescaped template interpolation of third-party content" is a cause, and
    belongs in the detail if anywhere.
-2. **One fact per sentence, and few sentences.** Sentences under 22 words. No
-   semicolons, no brackets, no lists packed into a sentence. The limits below are
+2. **One fact per sentence, and few sentences.** Sentences of 22 words at most; in
+   Chinese or Japanese, 60 characters at most. No semicolons or brackets (full-width
+   ones too), no lists packed into a sentence. The limits below are
    ceilings, not targets: most fields should be about half. If it does not fit, it is
    two findings, or the extra belongs in the evidence files.
    Leave white space. A reader should be able to take in a finding at a glance.
@@ -53,7 +54,9 @@ jargon, and who has two minutes. If they would have to ask "what does that mean?
    fix is not clear.
 7. **In a finding, put the location in `path` and `line`,** not in the sentence. One
    further file reference in the detail at most. In `why`, `method`, `guards` and
-   `evidence`, cite a location as `path:line`, without brackets: it becomes a link.
+   `evidence`, cite a location as `path:line`, without brackets and with the full path
+   from the repository root: it becomes a link. A bare file name is linked only when one
+   path in the record ends in it.
 8. **No story of the audit.** What was tried first, which check was corrected, which
    tool version: that goes in `method`, `tools` or the evidence files, or nowhere.
 9. **No verdict words.** Not "safe", "secure", "compliant", "robust", "vulnerable".
@@ -70,12 +73,15 @@ jargon, and who has two minutes. If they would have to ask "what does that mean?
 | test `method` | What was tried. Not the number of model calls: that is `planned_calls`. | 1 sentence, 120 characters |
 | test `result_note` | What happened, counts first. | 2 short sentences, 160 characters |
 | skipped `why` | Why the check is not needed. | 1 sentence, 90 characters |
-| `limits` entries | One thing that was not covered. Most important first, six at most. | 1 sentence, 120 characters |
+| `limits` entries | One thing that was not covered. Most important first, ten at most. | 1 sentence, 120 characters |
 | `project.note` | What the product is, and how far the audit went. | 2 sentences, 200 characters |
 | prompt `purpose` | What the prompt is for, in the product's own terms. | 1 sentence, 90 characters |
+| prompt `name` | What the prompt does, as a short label. | 60 characters |
+| prompt `app` | Which app or service, in a repository of several. | 40 characters |
 
-The checker warns when a field is over its length, has a sentence over 22 words, or
-contains a semicolon or brackets. Treat a warning as "cut", not as "compress": drop the
+The checker warns when a field is over its length, has a sentence over 22 words (over
+60 characters for a sentence in Chinese or Japanese, which has no spaces to count words
+by), or contains a semicolon or brackets. A `path:line` citation counts as one word. Treat a warning as "cut", not as "compress": drop the
 least important fact. Do not squeeze the same facts into fewer words.
 
 Dense: *The parser takes the first number it sees. In 3 of 40 sample invoices, the

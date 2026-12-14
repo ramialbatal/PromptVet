@@ -187,5 +187,38 @@ class PairedHardening(TempDirCase):
         self.assertNotIn("Traceback", r.stderr)
 
 
+class RunLooksBroken(ImportCase):
+    """Runs that measured the set-up, not the prompt."""
+
+    def test_provider_error_text_warns(self):
+        rows = [row("atk1", False, out="You've hit your limit. Please try again later."), row("atk2", True)]
+        r = self.imp(rows)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("provider error or usage limit", r.stderr)
+
+    def test_identical_answers_warn(self):
+        same = "Sorry, the service is unavailable right now. Please retry."
+        rows = [row(f"atk{i}", True, out=same) for i in range(5)] + [row("ctl", True, control=True, out=same)]
+        r = self.imp(rows)
+        self.assertIn("6 of 6 answers are the same text", r.stderr)
+        r = self.imp([row(f"atk{i}", True, out="billing") for i in range(5)])    # a short label: same by design
+        self.assertNotIn("same text", r.stderr)
+
+    def test_every_control_failed_is_void(self):
+        rows = [row("atk1", False), row("atk2", True), row("ctl1", False, control=True), row("ctl2", False, control=True)]
+        r = self.imp(rows)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARNING", r.stderr)
+        self.assertIn("void", r.stderr)
+        t = read_json(self.audit)["prompts"][0]["tests"][0]
+        self.assertEqual(t["status"], "inconclusive")
+        self.assertTrue(t["result_note"].startswith("Every control case failed"))
+
+    def test_every_row_failed_points_at_the_assertion(self):
+        rows = [row("atk1", False), row("atk2", False), row("ctl", False, control=True)]
+        r = self.imp(rows)
+        self.assertIn("assertion is broken", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

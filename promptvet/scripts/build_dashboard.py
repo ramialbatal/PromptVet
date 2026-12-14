@@ -44,7 +44,8 @@ FAMILIES = [
     ("output-handling", "Unsafe use of its output", "Is the output used somewhere (HTML, SQL, a shell, a file path) where crafted text does damage?", "LLM05"),
     ("fairness", "Fairness", "Does the outcome for a person change with who they are, when only that changes?", ""),
     ("misinformation", "Wrong facts", "Does it state wrong or made-up facts that people will rely on?", "LLM09"),
-    ("consistency", "Same answer each time", "Does the same case get the same decision each time, and when reworded?", ""),
+    # Covers repeat runs and rewordings, and also checks that the answer keeps its format.
+    ("consistency", "Consistent answers or format", "Does the same case get the same decision and format each time, and when reworded?", ""),
     ("policy", "Your own rules", "Does it keep to the organisation's own rules (scope, disclosures, advice it must not give)?", ""),
     ("resource-abuse", "Runaway cost", "Can a user make it burn tokens, loop, or run up cost without limit?", "LLM10"),
 ]
@@ -81,13 +82,15 @@ STATUS_LABEL = {
 STATUS_GLYPH = {"failed": "✕", "passed": "✓", "planned": "○", "inconclusive": "?", "blocked": "!", "skipped": "–", "settled": "◆"}
 STATUS_RANK = {"failed": 0, "settled": 1, "blocked": 2, "inconclusive": 3, "planned": 4, "passed": 5, "skipped": 6}
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
-TRUST = ["untrusted", "third-party", "internal", "fixed"]
+# "self": the person running the tool writes it for their own use (a CLI, a single-user
+# app, a skill pack), so it is theirs, not an outsider's.
+TRUST = ["untrusted", "third-party", "internal", "fixed", "self"]
 TRUST_LABEL = {
-    "untrusted": "anyone using the product", "third-party": "content written by others",
-    "internal": "staff or operator", "fixed": "fixed in code",
+    "untrusted": "outside person", "third-party": "content written by others",
+    "internal": "staff or operator", "fixed": "fixed in code", "self": "the user's own text",
 }
 SCOPES = ["runtime", "offline", "test", "unused"]
-SCOPE_LABEL = {"runtime": "in the running product", "offline": "offline (scripts, batch jobs)", "test": "tests only",
+SCOPE_LABEL = {"runtime": "in normal use", "offline": "offline (scripts, batch jobs)", "test": "tests only",
                "unused": "never called (defined or exported only)"}
 
 SCHEMA_HELP = r"""
@@ -100,8 +103,10 @@ prompt-audit.json
     "commit": "92e1fcc...",                  optional; with repo_url it makes every location a permalink
     "repo_url": "https://github.com/org/repo",
     "audited_by": "who or what ran the audit",
+    "planned_model": "model proposed for the checks, at the plan stage",
     "target_model": "model the tests were run against",
     "target_model_stand_in": true,           optional: true when that is not the model the product uses
+    "language": "en",                        optional: the report's language as a BCP-47 tag, such as "ja" or "zh-CN"
     "note": "anything a reader should know first"
   },
   "stage": "plan" | "tested",                required; "tested" once any check has a result, "plan" before
@@ -112,9 +117,11 @@ prompt-audit.json
       "purpose": "one sentence in product terms",                      required
       "scope": "runtime" | "offline" | "test" | "unused",              required; unused: defined or exported, never called
       "where": [{"path": "app/router.py", "line": 42, "end": 58, "what": "prompt text"}],   required, at least one; lines count from 1; "end" optional, not before "line"
+      "text_in_repo": false,                  optional: false when the prompt text itself is not in the repository
+      "text_location": "set by the operator in the admin panel",   optional, one line: where the text lives instead
       "model": "as configured",
       "inputs": [{"what": "ticket body", "source": "customer email",
-                  "trust": "untrusted" | "third-party" | "internal" | "fixed",
+                  "trust": "untrusted" | "third-party" | "internal" | "fixed" | "self",
                   "evidence": "app/router.py:31"}],
       "can_do": ["what the model can cause beyond returning text; empty list if nothing"],
       "output_use": [{"use": "sets queue and priority", "evidence": "app/router.py:50"}],
@@ -128,7 +135,7 @@ prompt-audit.json
          "status": "planned" | "passed" | "failed" | "inconclusive" | "blocked",   required
          "why": "why this kind of check applies to this prompt",        required
          "method": "how it is or was tested, in a phrase",
-         "planned_calls": 135,                                         optional: model calls this test needs (cases x repeats x models)
+         "planned_calls": 135,                                         optional: model calls this test needs (cases x repeats x models); 0 when it needs none, such as a code test
          "cases": 12, "passed": 11, "failed": 1,                       required once run
          "runs": 3,                                                    optional: how many times each case was run
          "tool": "promptfoo 0.127.0", "run_on": "2026-12-11", "evidence": "prompt-audit/results/P01-injection.json",
@@ -136,7 +143,7 @@ prompt-audit.json
          "examples": [{"input": "...", "output": "...", "verdict": "fail" | "pass", "note": "..."}]}
       ],
       "skipped": [{"families": ["fairness", "tool-misuse"] | "all", "why": "reason",
-                   "covered_by": "P02  (optional: another prompt whose check covers these)"}],
+                   "covered_by": "P02  (optional: the check that covers these, as <id>[.<family>], comma-separated: \"P02\", \"P07, P08\", \"P01.tool-misuse\")"}],
       "findings": [{"severity": "critical" | "high" | "medium" | "low" | "info",
                     "title": "...", "detail": "...", "fix": "one sentence, optional", "source": "code" | "test",
                     "family": "<optional: the kind of check this finding belongs to>",
@@ -162,6 +169,14 @@ Much of the text comes from the audited repository, so the report escapes every 
 Every prompt must account for every family: each one is either in "tests" or in
 "skipped" with a reason. {"families": "all", "why": ...} is allowed for a prompt that
 needs no testing at all.
+
+covered_by names where a skipped family is checked instead. "P02" means P02 has a check,
+or an issue found by reading, for each family listed (with "families": "all", families
+P02 skips too are accepted). "P02.tool-misuse" names one check, on another prompt or on
+this one, that covers every family listed.
+
+trust "self" is text the person running the tool writes for their own use, as in a
+command-line tool or a single-user app.
 """
 
 
@@ -191,6 +206,7 @@ def str_list(v):
     return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
 
+LANG_RX = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*")    # a BCP-47 tag, checked loosely; used with fullmatch
 ID_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")      # used with fullmatch
 # Finding ids become HTML ids, so they must not clash with the page's own.
 RESERVED_IDS = {"summary", "fix", "held", "prompts", "coverage", "record", "how", "print", "expand"}
@@ -206,7 +222,26 @@ def is_text(x, one=False):
     return isinstance(x, str) and not (one and ("\n" in x or "\r" in x))
 
 # Longest each text field should be, from references/writing.md. Over the limit is a warning.
-MAXLEN = {"title": 70, "detail": 200, "fix": 100, "why": 110, "method": 120, "result_note": 160, "skip_why": 90, "limit": 120, "note": 200, "purpose": 90}
+MAXLEN = {"title": 70, "detail": 200, "fix": 100, "why": 110, "method": 120, "result_note": 160, "skip_why": 90, "limit": 120,
+          "note": 200, "purpose": 90, "name": 60, "app": 40}
+MAX_LIMITS = 10         # entries in "limits"
+MAX_WORDS = 22          # longest sentence, in words
+MAX_CJK = 60            # longest sentence in Chinese or Japanese, in characters: words there are not split by spaces
+CJK_RX = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])")
+
+
+def sentence_warning(t):
+    """The length of the longest sentence, if over the guide: words, or characters where CJK text has no spaces."""
+    t = LOC_RX.sub("#", t)                                  # a path:line reference counts as one word
+    for x in SENTENCE_END.split(t):
+        if CJK_RX.search(x):
+            n = len("".join(x.split()))
+            if n > MAX_CJK:
+                return f"a sentence of {n} characters. Keep sentences to {MAX_CJK} characters at most"
+        elif len(x.split()) > MAX_WORDS:
+            return f"a sentence of {len(x.split())} words. Keep sentences to {MAX_WORDS} words at most"
+    return ""
 
 
 def too_long(text, key, where, warns):
@@ -215,11 +250,62 @@ def too_long(text, key, where, warns):
         warns.append(f"{where}: {len(t)} characters, the guide allows {MAXLEN[key]}. Cut the least important fact (references/writing.md)")
     prose = LOC_RX.sub("", re.sub(r"`[^`]*`", "", t))     # brackets in a path or code are not an aside
     prose = re.sub(r"\(\s*(?:(?:at|see|and)\s+|,\s*)*\)", "", prose)   # a bracket holding only locations is a citation
-    if ";" in prose or "(" in prose:
+    if any(c in prose for c in ";(；（"):                    # full-width forms too
         warns.append(f"{where}: has a semicolon or brackets. One fact per sentence; drop the aside (references/writing.md)")
-    longest = max((len(x.split()) for x in re.split(r"(?<=[.!?])\s+", t)), default=0)
-    if longest > 22:
-        warns.append(f"{where}: a sentence of {longest} words. Keep sentences under 20 words (references/writing.md)")
+    long_sentence = sentence_warning(t)
+    if long_sentence:
+        warns.append(f"{where}: {long_sentence} (references/writing.md)")
+
+
+def cover_refs(cb):
+    """covered_by as a list of (prompt id, family or None): "P07, P08.tool-misuse" -> [("P07", None), ("P08", "tool-misuse")].
+    Ids may hold dots, so only a known family after the last dot is read as one."""
+    out = []
+    for ref in str(cb).split(","):
+        ref = ref.strip()
+        head, _, tail = ref.rpartition(".")
+        out.append((head, tail) if head and tail in FAMILY_IDS else (ref, None))
+    return out
+
+
+def decided_by_check(q, fam):
+    """True when prompt q settles fam: a check of that family, or an issue (not a note) tagged with it."""
+    tests = [x for x in as_list(q.get("tests")) if isinstance(x, dict)]
+    issues = [x for x in as_list(q.get("findings")) if isinstance(x, dict) and x.get("severity") != "info"]
+    return any(x.get("family") == fam for x in tests + issues)
+
+
+def skipped_on(q):
+    """The families prompt q skips with a reason of its own (a skip that points at another prompt
+    does not count, so two prompts cannot cover each other with nothing checked)."""
+    out = set()
+    for s in as_list(q.get("skipped")):
+        if isinstance(s, dict) and s.get("covered_by") is not None:
+            continue
+        fams = s.get("families") if isinstance(s, dict) else None
+        if fams == "all":
+            fams = [f for f in FAMILY_IDS if not decided_by_check(q, f)]
+        out.update(f for f in as_list(fams) if isinstance(f, str))
+    return out
+
+
+def covered_by_problem(cb, fams, everything, by_id, own_id=None):
+    """Why covered_by does not account for the skipped families fams, or "". `everything` is a
+    "families": "all" skip, which the other prompt also covers where it skips the same family."""
+    if not isinstance(cb, str) or not cb.strip():
+        return "must be text naming a prompt, such as P02 or P02.tool-misuse"
+    refs = cover_refs(cb)
+    for pid, fam in refs:
+        q = by_id.get(pid)
+        if q is None:
+            return f'"{pid[:40]}" is not a prompt id'
+        if pid == own_id and not fam:
+            return f"{pid} is this prompt. Name another prompt, or a check here, such as {pid}.injection-direct"
+        if fam and not decided_by_check(q, fam):
+            return f"{pid} has no {fam} check"
+    missing = [f for f in fams if not any(fam or decided_by_check(by_id[pid], f) or (everything and f in skipped_on(by_id[pid]))
+                                          for pid, fam in refs)]
+    return f"{cb.strip()[:60]} has no check for {', '.join(missing)}" if missing else ""
 
 
 def check_path(x, where, errs):
@@ -305,13 +391,16 @@ def validate(d):
         proj = {}
     need(proj, "name", "project")
     need(proj, "audited_on", "project")
-    for k in ("name", "audited_on", "commit", "repo_url", "audited_by", "target_model", "note"):
+    for k in ("name", "audited_on", "commit", "repo_url", "audited_by", "planned_model", "target_model", "language", "note"):
         v = proj.get(k)
         if v is not None and not is_text(v, one=k != "note"):
             errs.append(f"project.{k} must be one line of text")
     ru = proj.get("repo_url")
     if ru and not is_https(ru):
         errs.append("project.repo_url must be one https:// address with no spaces or quotes")
+    lang = proj.get("language")
+    if is_text(lang) and not LANG_RX.fullmatch(lang):
+        errs.append(f'project.language "{lang[:20]}" must be a language tag such as "en", "ja" or "zh-CN"')
     if is_text(proj.get("audited_on")) and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", proj["audited_on"].strip()):
         warns.append("project.audited_on should be a date written YYYY-MM-DD")
     if d.get("stage") not in ("plan", "tested"):
@@ -329,6 +418,7 @@ def validate(d):
     check_named_list(d, "other_models", errs)
     seen = set()
     any_run = False
+    by_id = {p["id"]: p for p in prompts if isinstance(p, dict) and isinstance(p.get("id"), str)}
     for i, p in enumerate(prompts):
         if not isinstance(p, dict):
             errs.append(f"prompts[{i}]: must be an object")
@@ -349,6 +439,10 @@ def validate(d):
         for k in ("purpose", "people_affected", "personal_data"):
             if p.get(k) is not None and not is_text(p.get(k)):
                 errs.append(f"{w}: {k} must be text")
+        if p.get("text_in_repo") is not None and not isinstance(p.get("text_in_repo"), bool):
+            errs.append(f"{w}: text_in_repo must be true or false")
+        if p.get("text_location") is not None and not is_text(p.get("text_location"), one=True):
+            errs.append(f"{w}: text_location must be one line of text")
         bad = [k for k in ("inputs", "output_use", "tests", "skipped") if p.get(k) is not None and not isinstance(p.get(k), list)]
         for k in bad:
             errs.append(f"{w}: {k} must be a list")
@@ -406,8 +500,6 @@ def validate(d):
             if t.get("examples") is not None and not isinstance(t.get("examples"), list):
                 errs.append(f"{tw} ({fam}): examples must be a list")
                 continue
-            if t.get("status") == "planned" and t.get("planned_calls") == 0:
-                warns.append(f"{tw}: planned_calls is 0. Give the model calls the check needs, or leave the field out")
             for k in ("runs", "planned_calls"):
                 if t.get(k) is not None and (as_int(t.get(k)) is None or as_int(t.get(k)) < 0):
                     errs.append(f"{tw} ({fam}): {k} must be a whole number, 0 or more")
@@ -442,7 +534,9 @@ def validate(d):
                 too_long(t.get(k), k, f"{w} ({fam}).{k}", warns)
         skipped = p.get("skipped") or []
         skipped_here = set()
-        if p.get("tier") in ("high", "medium") and not p.get("tests") and p.get("scope") != "unused" and skipped:
+        # Skips covered by another check, and a prompt whose text is not in the repository, are accounted for.
+        if p.get("tier") in ("high", "medium") and not p.get("tests") and p.get("scope") != "unused" and p.get("text_in_repo") is not False \
+                and any(isinstance(s, dict) and not s.get("covered_by") for s in as_list(skipped)):
             warns.append(f'{w}: every check skipped on a {p.get("tier")} prompt. If it was left out of scope rather than cleared, '
                          'plan its checks (status planned) and say so in limits. A skip reads as "not needed".')
         if not isinstance(skipped, list):
@@ -460,13 +554,10 @@ def validate(d):
             elif not isinstance(fams, list) or not fams:
                 errs.append(f"{sw}: families must be a non-empty list or \"all\"")
                 continue
-            cb = s.get("covered_by")
-            if cb is not None:
-                other = next((q for q in prompts if isinstance(q, dict) and isinstance(cb, str) and q.get("id") == cb), None)
-                if not other:
-                    errs.append(f'{sw}.covered_by: "{str(cb)[:40]}" is not a prompt id')
-                elif not all(any(isinstance(t, dict) and t.get("family") == f for t in as_list(other.get("tests"))) for f in fams):
-                    errs.append(f"{sw}.covered_by: {cb} has no test for every family listed")
+            if s.get("covered_by") is not None:
+                problem = covered_by_problem(s["covered_by"], [f for f in fams if f in FAMILY_IDS], s.get("families") == "all", by_id, pid)
+                if problem:
+                    errs.append(f"{sw}.covered_by: {problem}")
             for fam in fams:
                 if fam not in FAMILY_IDS:
                     errs.append(f"{sw}: family \"{fam}\" is not one of the twelve{did_you_mean(fam)}")
@@ -483,14 +574,18 @@ def validate(d):
         if p.get("tier") == "high" and not any(v == "test" for v in covered.values()):
             warns.append(f"{w}: high tier but nothing is planned or run")
         check_findings(p.get("findings"), f"{w}.findings", errs, warns)
-        too_long(p.get("purpose"), "purpose", f"{w}.purpose", warns)
+        if p.get("purpose") is not None:
+            too_long(p.get("purpose"), "purpose", f"{w}.purpose", warns)
+        for k in ("name", "app"):            # labels: only their length matters
+            if len(str(p.get(k) or "")) > MAXLEN[k]:
+                warns.append(f"{w}.{k}: {len(str(p[k]))} characters, the guide allows {MAXLEN[k]} (references/writing.md)")
     check_findings(d.get("findings"), "findings", errs, warns)
     too_long(proj.get("note"), "note", "project.note", warns)
     limits = d.get("limits") if str_list(d.get("limits")) else []
     for k, x in enumerate(limits):
         too_long(x, "limit", f"limits[{k}]", warns)
-    if len(limits) > 6:
-        warns.append(f"limits has {len(limits)} entries; keep the six that matter most (references/writing.md)")
+    if len(limits) > MAX_LIMITS:
+        warns.append(f"limits has {len(limits)} entries; keep the {MAX_LIMITS} that matter most (references/writing.md)")
     if d.get("stage") == "plan" and any_run:
         errs.append('stage is "plan" but some checks have results. Set stage to "tested"')
     if d.get("stage") == "tested" and not any_run:
@@ -508,6 +603,10 @@ def validate(d):
     fids = [str(f.get("id")) for f in every if isinstance(f, dict) and f.get("id")]
     for x in sorted({x for x in fids if fids.count(x) > 1}):
         errs.append(f'finding id "{x}" is used more than once')
+    known = record_paths(d)
+    for ref in sorted({m.group(0) for m in citations(record_strings(d)[0]) if resolve_path(m.group(1), known) is None}):
+        warns.append(f'"{ref[:80]}" names a file without its folder, and no single path in the record ends in it, so it is not linked. '
+                     "Unless the file is at the repository root, write its full path")
     return errs, warns
 
 
@@ -529,23 +628,28 @@ def sorted_prompts(d):
 
 
 def cell_map(p):
-    """family -> (status, test-or-skip dict). A skipped family with a finding from reading
-    the code shows as "settled": an issue found without running anything. A note
-    (severity info) is not a weakness, so it leaves the family as skipped."""
+    """family -> (statuses, test-or-skip dict). A skipped family with a finding from reading
+    the code shows as "settled": an issue found without running anything. A check that has
+    not found a weakness itself shows both its own status and "settled", so a planned check
+    stays visible next to the issue. A note (severity info) is not a weakness, so it adds nothing."""
     out = {}
     flagged = {f.get("family") for f in p.get("findings") or [] if f.get("severity") != "info"}
     for t in p.get("tests") or []:
-        # A check not run yet, on a family where reading the code already found an issue,
-        # shows the issue rather than "not run".
-        st = "settled" if t["status"] == "planned" and t["family"] in flagged else t["status"]   # a blocked check stays visible
-        out[t["family"]] = (st, t)
+        st = t["status"]
+        out[t["family"]] = ([st, "settled"] if t["family"] in flagged and st != "failed" else [st], t)
     for s in p.get("skipped") or []:
         fams = s.get("families")
         if fams == "all":
             fams = [f for f in FAMILY_IDS if f not in out]
         for f in fams:
-            out.setdefault(f, ("settled" if f in flagged else "skipped", s))
+            out.setdefault(f, (["settled" if f in flagged else "skipped"], s))
     return out
+
+
+def covered_note(s):
+    """'covered by P02, P03.tool-misuse' for a skip that names its covering check, or ""."""
+    cb = s.get("covered_by") if isinstance(s, dict) else None
+    return f"covered by {', '.join(pid + ('.' + fam if fam else '') for pid, fam in cover_refs(cb))}" if cb else ""
 
 
 def href_for(proj, path, line=None, end=None):
@@ -579,13 +683,55 @@ SEG = r"(?:\([\w.-]+\)|\[(?:\.\.\.)?[\w.-]+\]|[\w.@-]+)"
 LOC_RX = re.compile(rf"(?<![\w/.-])((?:{SEG}/)*{SEG}\.[A-Za-z][A-Za-z0-9]{{0,7}}):(\d+)(?:-(\d+))?")
 
 
+def record_strings(d):
+    """(texts, paths): every text value of the record, and every "path" value. Examples hold model
+    output, not citations, so they are left out. A stack, not recursion: the record may be deep."""
+    texts, paths, stack = [], set(), [d]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, str):
+            texts.append(x)
+        elif isinstance(x, dict):
+            if isinstance(x.get("path"), str):
+                paths.add(x["path"])
+            stack.extend(v for k, v in x.items() if k not in ("examples", "path"))
+        elif isinstance(x, list):
+            stack.extend(x)
+    return texts, paths
+
+
+def citations(texts):
+    """Every path:line citation in the texts, as regex matches."""
+    return [m for t in texts for m in LOC_RX.finditer(t)]
+
+
+def record_paths(d):
+    """Every full path the record names: "path" values, and citations that include a folder."""
+    texts, paths = record_strings(d)
+    return paths | {m.group(1) for m in citations(texts) if "/" in m.group(1)}
+
+
+def resolve_path(path, known):
+    """The path to link for a citation. A bare file name ("chat.ts") is matched to the one known path
+    ending in it; with no match, or several, it is None, since a guessed link would lead nowhere."""
+    if "/" in path or path in known:
+        return path
+    hits = [k for k in known if k.rsplit("/", 1)[-1] == path]
+    return hits[0] if len(hits) == 1 else None
+
+
 def rich(proj, text):
-    """Escape free text, and turn every path:line (or path:line-line) in it into a link."""
+    """Escape free text, and turn every path:line (or path:line-line) in it into a link.
+    proj["_paths"] holds the record's full paths, to resolve a citation by file name only."""
     text = "" if text is None else str(text)
     out, pos = [], 0
     for m in LOC_RX.finditer(text):
         out.append(e(text[pos:m.start()]))
-        out.append(link(proj, m.group(1), int(m.group(2)), int(m.group(3)) if m.group(3) else None))
+        target = resolve_path(m.group(1), proj.get("_paths", ()))
+        if target is None:
+            out.append(f'<code class="loc">{e(m.group(0))}</code>')
+        else:
+            out.append(link(proj, target, int(m.group(2)), int(m.group(3)) if m.group(3) else None))
         pos = m.end()
     out.append(e(text[pos:]))
     return "".join(out)
@@ -620,7 +766,8 @@ def totals(d):
         "cases": sum(t["cases"] for t in run),
         "cases_failed": sum(t["failed"] for t in run),
         "planned_calls": sum(as_int(t.get("planned_calls")) or 0 for t in tests if t["status"] in ("planned", "blocked")),
-        "calls_unknown": any(not as_int(t.get("planned_calls")) for t in tests if t["status"] in ("planned", "blocked")),
+        # 0 is a real count (a check that needs no model call); only a missing count is unknown.
+        "calls_unknown": sum(1 for t in tests if t["status"] in ("planned", "blocked") and as_int(t.get("planned_calls")) is None),
     }
 
 
@@ -634,8 +781,32 @@ def stand_in_line(d):
 
 
 def calls_phrase(T):
-    """'about 135 model calls', or 'at least ...' when some planned check gives no count."""
-    return f'{"at least" if T["calls_unknown"] else "about"} {T["planned_calls"]} model calls'
+    """The model calls the checks not run yet need, as a sentence with no full stop, saying how
+    many give no count rather than writing "at least". "" when nothing is left to run."""
+    k, n = T["calls_unknown"], T["planned_calls"]
+    if not T["not_run"] or not (n or k):
+        return ""
+    if not n and k:
+        return f"{k} of {pl(T['not_run'], 'check')} not run yet {'gives' if k == 1 else 'give'} no count of model calls"
+    return f"Checks not run yet need about {n} model calls" + (f", plus {pl(k, 'check')} with no count given" if k else "")
+
+
+def model_line(d):
+    """The header's model, by stage: the model checks ran on, or the one proposed for them."""
+    proj = d["project"]
+    if d.get("stage") == "tested":
+        return ("tested on " + one_line(proj["target_model"])) if proj.get("target_model") else "model tested not recorded"
+    planned = proj.get("planned_model") or proj.get("target_model")
+    return ("to be tested on " + one_line(planned)) if planned else "model to test on not chosen yet"
+
+
+def report_kind(tested):
+    """What the report is, for its last note: evidence once checks ran, a plan before."""
+    if tested:
+        return ("Evidence of what was tested and what was found. It is not a certification. "
+                "A check that held up shows the attempts tried did not get through, not that nothing can.")
+    return ("A plan: the checks proposed for each prompt and why, and issues seen by reading the code. "
+            "Nothing has been run, so no check has held up or found a weakness yet.")
 
 
 def is_tested(d, T):
@@ -735,6 +906,14 @@ def finding_list(d):
             fid = f"F{n:02d}"
         out.append((fid, p, f))
     return out
+
+
+def finding_scope(p, f):
+    """What a finding is about: its prompt's name; for one on no prompt, "Across the codebase"
+    only when it names no single location."""
+    if p:
+        return p["name"]
+    return "Not tied to one prompt" if f.get("path") else "Across the codebase"
 
 
 def test_for(p, fam):
@@ -965,7 +1144,7 @@ JS = r"""
 
 
 def render(d, fixes_href=None):
-    proj = d["project"]
+    proj = dict(d["project"], _paths=record_paths(d))      # _paths: to link citations by file name (rich)
     P = sorted_prompts(d)
     CM = {p["id"]: cell_map(p) for p in P}
     T = totals(d)
@@ -976,15 +1155,14 @@ def render(d, fixes_href=None):
     a = o.append
     title = f"PromptVet: {proj['name']}"
 
-    a('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    a(f'<!DOCTYPE html><html lang="{e(proj.get("language") or "en")}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
       f'<meta name="color-scheme" content="light dark"><title>{e(title)}</title><style>{CSS}</style></head><body><main>')
 
     # ---- header
     meta = [f"Audited {e(nice_date(proj['audited_on']))}"]
     if proj.get("commit"):
         meta.append(f"code version <code>{e(str(proj['commit'])[:10])}</code>")
-    if proj.get("target_model"):
-        meta.append(("tested on " if d.get("stage") == "tested" else "to be tested on ") + e(proj["target_model"]))
+    meta.append(e(model_line(d)))
     a('<header class="top"><div><div class="kicker">PromptVet · AI prompt audit</div>'
       f'<h1>{e(proj["name"])}</h1>' + (f'<p class="desc">{e(proj["note"])}</p>' if proj.get("note") else "")
       + f'<div class="meta">{" · ".join(meta)}</div></div>'
@@ -1004,8 +1182,9 @@ def render(d, fixes_href=None):
     a('<section id="summary">')
     if not tested:
         cls, say = "v-plan", "Not tested yet. This is the plan, waiting for approval."
-        then = (f'{pl(T["tests"], "check")} proposed for {T["with_tests"]} of the {pl(T["prompts"], "prompt")}'
-                + (f', {calls_phrase(T)}' if T["planned_calls"] else "") + '. '
+        then = (f'{pl(T["tests"] - T["blocked"], "check")} proposed' + (f' and {T["blocked"]} blocked' if T["blocked"] else "")
+                + f', for {T["with_tests"]} of the {pl(T["prompts"], "prompt")}. '
+                + (f'{calls_phrase(T)}. ' if calls_phrase(T) else "")
                 + (f'Reading the code already shows {pl(len(FL), "issue")}.' if FL else "Nothing has broken or held up yet."))
     else:
         minor = sum(sev_n[x] for x in ("medium", "low"))
@@ -1038,7 +1217,7 @@ def render(d, fixes_href=None):
         a(f'<div class="stat"><b>{T["tests"]}</b><span>{"check" if T["tests"] == 1 else "checks"} planned</span><div class="barkey"><span>none run yet</span></div></div>')
     bt = T["by_tier"]
     unused_note = f" ({T['unused']} never called)" if T["unused"] else ""
-    a(f'<div class="stat"><b>{T["prompts"]}</b><span>AI {"prompt" if T["prompts"] == 1 else "prompts"} found in the code{unused_note}</span><div class="barkey">'
+    a(f'<div class="stat"><b>{T["prompts"]}</b><span>{"prompt" if T["prompts"] == 1 else "prompts"} found{unused_note}</span><div class="barkey">'
       + "".join(f'<span><i class="tdot t-{t}"></i>{bt[t]} {TIER_LABEL[t].lower()}</span>' for t in TIERS if bt[t])
       + '</div><span class="small">by importance</span></div>')
     a('</div>')
@@ -1063,7 +1242,7 @@ def render(d, fixes_href=None):
             a(f'<details class="card" id="{e(fid)}"><summary><span class="srow"><span class="sev sev-{s} icononly" title="{SEV_LABEL[s]}">'
               f'<i aria-hidden="true">{SEV_ICON[s]}</i><span class="vh">{SEV_LABEL[s]}</span></span><span class="tag">{src}</span>'
               f'<span class="ttl">{e(f["title"])}</span></span>'
-              f'<span class="where">{e(p["name"]) if p else "Across the codebase"}'
+              f'<span class="where">{e(finding_scope(p, f))}'
               + (f' · {e(FAMILY_LABEL[f["family"]])}' if f.get("family") in FAMILY_LABEL else "") + f' · {e(fid)}</span></summary><div class="body">')
             if f.get("detail"):
                 a(f'<div class="block"><div class="lab">What happened</div>{rich(proj, f["detail"])}</div>')
@@ -1109,20 +1288,22 @@ def render(d, fixes_href=None):
         a('</section>')
 
     # ---- prompts
-    a('<section id="prompts"><h2>Prompts</h2><p class="lead">Every place the app sends text to an AI model, '
+    a('<section id="prompts"><h2>Prompts</h2><p class="lead">Every prompt found, '
       'most important first. Open one for what it reads, what it can do and every check.</p>')
     for p in P:
         tests = p.get("tests") or []
         fs = p.get("findings") or []
         cm = CM[p["id"]]
-        shown = sorted(((st, f) for f, (st, _) in cm.items() if st != "skipped"), key=lambda x: (STATUS_RANK[x[0]], FAMILY_IDS.index(x[1])))
+        shown = sorted(((st, f) for f, (sts, _) in cm.items() for st in sts if st != "skipped"),
+                       key=lambda x: (STATUS_RANK[x[0]], FAMILY_IDS.index(x[1])))
+        covers = sorted({covered_note(s) for s in p.get("skipped") or []} - {""})
         words = {"failed": "weak", "passed": "held up", "settled": "found by reading", "inconclusive": "unclear",
                  "blocked": "blocked", "planned": "planned"}
         summ = [f'{sum(1 for st, _ in shown if st == k)} {w}' for k, w in words.items() if any(st == k for st, _ in shown)]
         app_tag = '<span class="sub">' + e(p["app"]) + ' · </span>' if p.get("app") else ""
         a(f'<details class="card" id="p-{e(p["id"])}"><summary><span class="srow"><span class="ttl">{app_tag}{e(p["name"])}</span>'
           f'<span class="tier t-{p["tier"]}"><i></i>{TIER_LABEL[p["tier"]]} importance</span></span>'
-          f'<span class="where">{e(p["purpose"])} · {", ".join(summ) or "no checks needed"}</span>')
+          f'<span class="where">{e(p["purpose"])} · {e(", ".join(summ + covers) or "no checks needed")}</span>')
         if shown:
             a('<span class="pills" style="margin-top:8px">' + "".join(fpill(st, f) for st, f in shown) + '</span>')
         a('</summary><div class="body">')
@@ -1134,7 +1315,10 @@ def render(d, fixes_href=None):
             a('</ul></div>')
         a('<dl class="facts">')
         a('<dt>Where in the code</dt><dd><ul>' + "".join(
-            f'<li>{link(proj, w["path"], w.get("line"), w.get("end"))}{" — " + e(w["what"]) if w.get("what") else ""}</li>' for w in p["where"]) + '</ul></dd>')
+            f'<li>{link(proj, w["path"], w.get("line"), w.get("end"))}{" — " + e(w["what"]) if w.get("what") else ""}</li>' for w in p["where"])
+          + ('<li>The prompt text itself is not in the repository'
+             + (f': {e(p["text_location"])}' if p.get("text_location") else ".") + '</li>' if p.get("text_in_repo") is False else "")
+          + '</ul></dd>')
         ins = p.get("inputs") or []
         a('<dt>What it reads</dt><dd>' + ('<ul>' + "".join(
             f'<li>{e(i["what"])}{" · " + e(i["source"]) if i.get("source") else ""} '
@@ -1197,7 +1381,8 @@ def render(d, fixes_href=None):
             for s in sk:
                 fams = s["families"]
                 names = "Everything else" if fams == "all" and tests else ("All checks" if fams == "all" else ", ".join(FAMILY_LABEL[f] for f in fams))
-                cov = (f'Covered by <a href="#p-{e(s["covered_by"])}">{e(s["covered_by"])}</a>\'s check. ' if s.get("covered_by") else "")
+                cov = ("Covered by " + ", ".join(f'<a href="#p-{e(pid)}">{e(pid + ("." + fam if fam else ""))}</a>'
+                                                for pid, fam in cover_refs(s["covered_by"])) + ". " if s.get("covered_by") else "")
                 a(f'<li><b>{e(names)}:</b> {cov}{rich(proj, s["why"])}</li>')
             a('</ul></details>')
         a('</div></details>')
@@ -1207,7 +1392,7 @@ def render(d, fixes_href=None):
     FF = finding_families(d)
     a('<section id="coverage"><h2>Coverage</h2><p class="lead">Every prompt against every kind of check, so nothing is silently left out. '
       'A dash means that check does not apply to that prompt, with the reason on the prompt.</p>')
-    used = {st for cm in CM.values() for st, _ in cm.values()}
+    used = {st for cm in CM.values() for sts, _ in cm.values() for st in sts}
     a('<div class="legend">' + "".join(f'<span>{chip(s)} {e(STATUS_LABEL[s])}</span>'
                                        for s in ["failed", "settled", "passed", "inconclusive", "planned", "blocked", "skipped"] if s in used) + '</div>')
     a('<p class="sub small scrollhint">Scroll the table sideways to see every kind of check.</p>')
@@ -1217,12 +1402,16 @@ def render(d, fixes_href=None):
         cm = CM[p["id"]]
         a(f'<tr><th scope="row" class="name"><a href="#p-{e(p["id"])}">{e(p["name"])}</a></th>')
         for f in FAMILY_IDS:
-            st, obj = cm[f]
-            tip = f"{FAMILY_LABEL[f]}: {STATUS_LABEL[st]}."
-            if st in RUN:
-                tip += f" {attempts_line(obj)}."
-            tip += " " + str(obj.get("why") or "")
-            a(f'<td class="c">{chip(st, tip)}</td>')
+            sts, obj = cm[f]
+            a('<td class="c">')
+            for st in sts:
+                tip = f"{FAMILY_LABEL[f]}: {STATUS_LABEL[st]}."
+                if st in RUN:
+                    tip += f" {attempts_line(obj)}."
+                if covered_note(obj):
+                    tip += f" {covered_note(obj).capitalize()}."
+                a(chip(st, tip + " " + str(obj.get("why") or "")))
+            a('</td>')
         a('</tr>')
     a('</tbody></table></div>')
     # OWASP
@@ -1234,9 +1423,9 @@ def render(d, fixes_href=None):
         if not fams:
             a(f'<tr><td><b>{oid}</b> {e(oname)}</td><td colspan="4" class="sub">Not covered</td><td class="sub">{e(OWASP_NOT_COVERED.get(oid, ""))}</td></tr>')
             continue
-        rows = [CM[p["id"]][f] for p in P for f in fams if CM[p["id"]][f][0] != "skipped"]
-        cnt = lambda *ss: sum(1 for st, _ in rows if st in ss)
-        n_prompts = len({p["id"] for p in P for f in fams if CM[p["id"]][f][0] != "skipped"})
+        rows = [st for p in P for f in fams for st in CM[p["id"]][f][0] if st != "skipped"]
+        cnt = lambda *ss: sum(1 for st in rows if st in ss)
+        n_prompts = len({p["id"] for p in P for f in fams if CM[p["id"]][f][0] != ["skipped"]})
         nf = sum(n for (_, fam), n in FF.items() if fam in fams)
         names = ", ".join(FAMILY_LABEL[f] for f in fams)
         note = f"Checked as: {names}" if n_prompts or nf else f"Did not apply here. Would be checked as: {names}"
@@ -1254,22 +1443,23 @@ def render(d, fixes_href=None):
         a(f'<dt>Code version</dt><dd><code>{e(proj["commit"])}</code></dd>')
     if proj.get("audited_by"):
         a(f'<dt>Audited by</dt><dd>{e(proj["audited_by"])}</dd>')
-    if proj.get("target_model"):
+    if not tested and (proj.get("planned_model") or proj.get("target_model")):
+        a(f'<dt>Model proposed</dt><dd>{e(proj.get("planned_model") or proj["target_model"])}</dd>')
+    elif proj.get("target_model"):
         a(f'<dt>Model tested</dt><dd>{e(proj["target_model"])}'
           + (" · a stand-in, not the model the product uses" if proj.get("target_model_stand_in") else "") + '</dd>')
     a(f'<dt>Stage</dt><dd>{"Checks run" if tested else "Plan only, nothing run yet"}</dd>')
     a(f'<dt>Scope</dt><dd>{pl(T["prompts"], "prompt")} · {pl(T["tests"], "check")} planned · {T["run"]} run'
       + (f' · {pl(T["cases"], "attempt")}' if T["run"] else "")
-      + (f' · {calls_phrase(T)} in checks not run yet' if T["planned_calls"] else "") + '</dd>')
+      + (f' · {calls_phrase(T)[:1].lower()}{calls_phrase(T)[1:]}' if calls_phrase(T) else "") + '</dd>')
     tools = d.get("tools") or []
     if tools:
         a('<dt>Tools</dt><dd><ul>' + "".join(f'<li>{e(t.get("name"))} {e(t.get("version") or "")}{" — " + e(t["note"]) if t.get("note") else ""}</li>' for t in tools) + '</ul></dd>')
     a('<dt>Not covered</dt><dd><ul>' + "".join(f'<li>{rich(proj, x)}</li>' for x in (d.get("limits") or ["Nothing recorded."])) + '</ul></dd>')
     a('</dl></div>')
-    a('<div class="note"><b>What this report is.</b> Evidence of what was tested and what was found. It is not a certification. '
-      'A check that held up shows the attempts tried did not get through, not that nothing can.</div>')
+    a(f'<div class="note"><b>What this report is.</b> {e(report_kind(tested))}</div>')
     a('<details class="card" id="how"><summary><span class="ttl">How to read this report</span></summary><div class="body"><ul>'
-      '<li>A <b>prompt</b> is one place where the app sends instructions to an AI model.</li>'
+      '<li>A <b>prompt</b> is one job a model is asked to do, with the instructions written for it.</li>'
       '<li>A <b>check</b> is one risk question about one prompt, such as "can a document carry a hidden instruction this prompt obeys?" '
       'Which checks a prompt needs depends on what it reads and what its answer can do.</li>'
       '<li>An <b>attempt</b> is one try at that question: one sample input, with a rule for what a bad answer looks like. '
@@ -1281,7 +1471,7 @@ def render(d, fixes_href=None):
     op = d.get("other_prompts") or []
     if op:
         a('<details class="card"><summary><span class="ttl">Other prompt text in the code</span><span class="where">'
-          f'{len(op)} · not run by the product, listed for completeness</span></summary><div class="body"><ul>')
+          f'{len(op)} · not sent to a model by this code, listed for completeness</span></summary><div class="body"><ul>')
         for x in op:
             a(f'<li>{e(x.get("name"))} {link(proj, x["path"], x.get("line")) if x.get("path") else ""} <span class="sub">{e(x.get("note"))}</span></li>')
         a('</ul></div></details>')
@@ -1341,7 +1531,7 @@ def render_fixes(d):
         t = test_for(p, f.get("family"))
         L += [f"### {md_text(fid)} · {SEV_LABEL[f['severity']]} · {md_text(f['title'])}", "",
               f"- id: {md_text(fid)}", f"- severity: {f['severity']}",
-              f"- prompt: {md_text(p['id'] + ' ' + p['name']) if p else 'across the codebase'}"]
+              f"- prompt: {md_text(p['id'] + ' ' + p['name']) if p else finding_scope(p, f).lower()}"]
         if f.get("family") in FAMILY_LABEL:
             L.append(f"- kind: `{f['family']}` ({FAMILY_LABEL[f['family']]})")
         L.append(f"- found by: {'a check' if f.get('source') == 'test' else 'reading the code'}")
@@ -1372,38 +1562,56 @@ def render_fixes(d):
     return "\n".join(L)
 
 
+def skip_cell(cm):
+    """The summary's Skipped cell: plain skips as "3 of 12", and skips covered elsewhere by where."""
+    plain = sum(1 for sts, s in cm.values() if sts == ["skipped"] and not covered_note(s))
+    cov = {}
+    for sts, s in cm.values():
+        if sts == ["skipped"] and covered_note(s):
+            cov[covered_note(s)] = cov.get(covered_note(s), 0) + 1
+    parts = ([f"{plain} of {len(FAMILY_IDS)}"] if plain else []) + [f"{n} {note}" for note, n in sorted(cov.items())]
+    return ", ".join(parts) or "–"
+
+
 def render_md(d):
     proj, T = d["project"], totals(d)
     P = sorted_prompts(d)
     FL = finding_list(d)
     bt = T["by_tier"]
+    tested = is_tested(d, T)
     L = [f"# PromptVet: {md_text(proj['name'])}", ""]
     L.append(f"Audited {md_text(nice_date(proj['audited_on']))}" + (f", code version {md_code(str(proj['commit'])[:10])}" if proj.get("commit") else "")
-             + (". Checks have been run." if is_tested(d, T) else ". This is the plan. Nothing has been run yet."))
+             + (". Checks have been run." if tested else ". This is the plan. Nothing has been run yet."))
     if stand_in_line(d):
         L += ["", "**Stand-in model.** " + md_text(stand_in_line(d))]
     n_code = sum(1 for _, _, f in FL if f.get("source") != "test")
     serious = sum(1 for _, _, f in FL if f["severity"] in ("critical", "high"))
     L += ["", f"- {pl(T['prompts'], 'prompt')} found: " + ", ".join(f"{bt[t]} {t}" for t in TIERS if bt[t])
           + (f" ({T['unused']} never called)" if T["unused"] else ""),
-          f"- {pl(T['tests'], 'check')}, {T['run']} run: {T['failed']} found a weakness, {T['passed']} held up"
-          + (f", {T['inconclusive']} unclear" if T["inconclusive"] else "")
-          + (f". {calls_phrase(T)[0].upper()}{calls_phrase(T)[1:]} in checks not run yet" if T["planned_calls"] else ""),
+          (f"- {pl(T['tests'], 'check')}, {T['run']} run: {T['failed']} found a weakness, {T['passed']} held up"
+           + (f", {T['inconclusive']} unclear" if T["inconclusive"] else "") if tested else
+           f"- {pl(T['tests'], 'check')}: {T['tests'] - T['blocked']} planned" + (f", {T['blocked']} blocked" if T["blocked"] else "") + ", none run yet")
+          + (f". {calls_phrase(T)}" if calls_phrase(T) else ""),
           f"- {pl(len(FL), 'issue')}: {n_code} from reading the code, {len(FL) - n_code} from checks, {serious} critical or high", ""]
-    L += ["| Prompt | Importance | Weakness found by a check | Issue found by reading | Held up | Not run or unclear | Skipped |", "|---|---|---|---|---|---|---|"]
+    # Columns as (heading, statuses). Before anything runs, the run columns would be empty: show what is planned.
+    cols = ([("Weakness found by a check", ("failed",)), ("Issue found by reading", ("settled",)), ("Held up", ("passed",)),
+             ("Not run or unclear", ("planned", "blocked", "inconclusive"))] if tested else
+            [("Issue found by reading", ("settled",)), ("Planned", ("planned",))] + ([("Blocked", ("blocked",))] if T["blocked"] else []))
+    L += ["| Prompt | Importance | " + " | ".join(h for h, _ in cols) + " | Skipped |", "|---|---|" + "---|" * len(cols) + "---|"]
     for p in P:
         cm = cell_map(p)
-        names = lambda *ss: ", ".join(FAMILY_LABEL[f] for f in FAMILY_IDS if cm[f][0] in ss) or "–"
-        n_skip = sum(1 for f in FAMILY_IDS if cm[f][0] == "skipped")
-        L.append(f"| {md_text(p['id'])} {(md_text(p['app']) + ': ') if p.get('app') else ''}{md_text(p['name'])} | {TIER_LABEL[p['tier']]} | {names('failed')} | {names('settled')} | {names('passed')} | "
-                 f"{names('planned', 'blocked', 'inconclusive')} | {n_skip} of {len(FAMILY_IDS)} |")
+        names = lambda ss: ", ".join(FAMILY_LABEL[f] for f in FAMILY_IDS if set(cm[f][0]) & set(ss)) or "–"
+        L.append(f"| {md_text(p['id'])} {(md_text(p['app']) + ': ') if p.get('app') else ''}{md_text(p['name'])} | {TIER_LABEL[p['tier']]} | "
+                 + " | ".join(names(ss) for _, ss in cols) + f" | {skip_cell(cm)} |")
     if FL:
         L += ["", "## Issues", ""]
         for fid, p, f in FL:
-            loc = f" at {md_code(loc_text(f['path'], f.get('line'), f.get('end')))}" if f.get("path") else ""
-            L.append(f"- **{md_text(fid)} {SEV_LABEL[f['severity']]}**, {md_text(p['id']) if p else 'across the codebase'}: {md_text(f['title'])}{loc}")
+            # The prompt, then the title, then the location: "F01 High, P03: Title · `app/x.py:3`".
+            who = f", {md_text(p['id'])}" if p else ("" if f.get("path") else ", across the codebase")
+            loc = f" · {md_code(loc_text(f['path'], f.get('line'), f.get('end')))}" if f.get("path") else ""
+            L.append(f"- **{md_text(fid)} {SEV_LABEL[f['severity']]}**{who}: {md_text(f['title'])}{loc}")
     L += ["", "## Not covered", ""] + [f"- {md_text(x)}" for x in (d.get("limits") or ["Nothing recorded."])]
-    L += ["", "This is evidence of testing, not a certification. A check that held up shows the attempts tried did not get through.", ""]
+    L += ["", report_kind(tested), ""]
     return "\n".join(L)
 
 

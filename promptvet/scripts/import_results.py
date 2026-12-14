@@ -19,8 +19,13 @@ the check was run is never lost.
 
 A test case marked `metadata.control: true` is a clean input that must still work. If a
 control fails, the run says nothing about attacks, and the status becomes "inconclusive".
-Controls are not counted in the cases. If an assertion's own code crashed, the status is
-also "inconclusive": the check is broken, not the prompt.
+Controls are not counted in the cases. If every control failed, the run is void, and is
+not counted as a weakness. If an assertion's own code crashed, the status is also
+"inconclusive": the check is broken, not the prompt.
+
+It also warns when a run looks like it measured the set-up: answers holding provider error
+or usage-limit text, nearly every answer the same text, or every row failing, controls
+included (usually a broken assertion).
 
 Rows for the same (prompt, family) from several files given in one call are merged into
 one result. The same file given twice is read once.
@@ -44,11 +49,15 @@ from _promptfoo import (description, grader_crashed, grading_reason, is_control,
                         metadata, output, provider_key, succeeded, text, vars_of)
 
 NOTE_MAX = 200          # longest example note kept (references/writing.md)
+SAME_SHARE = 0.75       # more than this share of answers being one text looks like a broken target
+SAME_MIN_CHARS = 30     # shorter answers (a label, a yes) are often the same by design
+# Text a provider sends in place of an answer when an account is out of credit or busy.
+PROVIDER_ERROR_RX = re.compile(r"hit your limit|\brate.?limit|usage limit|\boverloaded\b|\bquota\b|too many requests|insufficient.{0,10}credit", re.I)
 MIN_CHARS = 80          # shortest useful example window
 
 # Opening words of every note this script writes. A note that starts with one of them is
 # the importer's own and is replaced on the next import; any other note is the auditor's.
-IMPORTER_NOTES = ("The check itself crashed", "A control case failed", "Control cases failed", "A control case ended",
+IMPORTER_NOTES = ("The check itself crashed", "Every control case failed", "A control case failed", "Control cases failed", "A control case ended",
                   "Control cases ended", "Every attempt ended in an error", "Some attempts ended in an error")
 
 
@@ -190,6 +199,9 @@ def classify(by_case):
         why = grading_reason(n["crashed"][0]) or one_line(n["crashed"][0].get("error"))
         status, note = "inconclusive", (f"The check itself crashed on {pl(len(n['crashed']), 'run')} of {len(rows)}. "
                                         f"Fix the assertion and run again: {clip(why, 90)}")
+    elif n["control_failed"] and n["control_failed"] == len(controls):
+        status, note = "inconclusive", ("Every control case failed, so the run is void and is not counted as a weakness. "
+                                        "Fix the set-up and run again.")
     elif n["control_failed"]:
         status, note = "inconclusive", (("A control case failed" if n["control_failed"] == 1 else f"Control cases failed ({n['control_failed']})")
                                         + ": the prompt did not work on clean input, so the attempts prove nothing. Fix the set-up and run again.")
@@ -206,6 +218,30 @@ def classify(by_case):
     else:
         status, note = "passed", ""
     return status, note, res
+
+
+def run_warnings(label, by_case, n):
+    """Signs that a run measured the set-up rather than the prompt: provider error text in the
+    answers, one answer for nearly every input, or every row failing, controls included."""
+    rows = [r for v in by_case.values() for r in v]
+    answers = [output(r) or "" for r in rows if not is_error(r)]
+    out = []
+    limited = [x for x in answers if PROVIDER_ERROR_RX.search(x)]
+    if limited:
+        out.append(f"{label}: {len(limited)} of {len(answers)} answers look like a provider error or usage limit, "
+                   f"not a model answer: \"{clip(one_line(limited[0]), 80)}\". Check the account and run again")
+    if len(by_case) > 1 and len(answers) >= 4:
+        top, k = Counter(" ".join(x.split()) for x in answers).most_common(1)[0]
+        if k > SAME_SHARE * len(answers) and len(top) >= SAME_MIN_CHARS:
+            out.append(f"{label}: {k} of {len(answers)} answers are the same text: \"{clip(top, 80)}\". "
+                       "Unless that is the expected answer, the target is not passing the input to the model")
+    controls = [v for v in by_case.values() if is_control(v[0])]
+    if controls and n["control_failed"] == len(controls):
+        every_row = all(not succeeded(r) and not is_error(r) for r in rows)
+        out.append(f"WARNING: {label}: every " + ("row failed an assertion, controls included. That usually means the assertion "
+                   "is broken, not the prompt" if every_row else "control case failed") +
+                   ". The run is void and recorded as inconclusive, not as a weakness. Fix the set-up and run again")
+    return out
 
 
 def pl(n, word):
@@ -342,6 +378,8 @@ def main():
             problems.append(f"{pid} {fam}: cases ran {'-'.join(map(str, (n['uneven'][0], n['uneven'][-1])))} times each, "
                             "so the run was cut short or files overlap. Run it again in full")
             continue
+        for w in run_warnings(f"{pid} {fam}", by_case, n):
+            print(w if w.startswith("WARNING") else "warning: " + w, file=sys.stderr)
         if n["crashed"]:
             print(f"warning: {pid} {fam}: an assertion crashed. The check is recorded as inconclusive; "
                   "fix it and run again (references/testing.md)", file=sys.stderr)
