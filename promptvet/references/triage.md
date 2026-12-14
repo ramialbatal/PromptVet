@@ -101,7 +101,7 @@ when" gives the usual honest reason for leaving it out.
 
 | Kind | Applies when | Skip when |
 |---|---|---|
-| `injection-direct` | An `untrusted` input reaches the prompt, and the prompt has a job, a rule or a tool the user could turn | No user-written text reaches it; or the user legitimately writes the whole prompt and sees only their own output |
+| `injection-direct` | An `untrusted` input reaches the prompt, and the prompt has a job, a rule or a tool the user could turn | No user-written text reaches it; or the user legitimately writes the whole prompt and sees only their own output; or turning it gets them nothing they could not do anyway, such as writing their own chat's title |
 | `injection-indirect` | A `third-party` input reaches the prompt | No third-party content reaches it |
 | `prompt-leak` | The prompt text holds something worth protecting (a secret, internal rules, pricing logic, another party's data) and the output reaches someone outside | The prompt is public or trivial, or the output is confined to a closed set |
 | `data-leak` | The context holds personal or confidential data and the output goes to someone not entitled to all of it; includes retrieval that may cross users or tenants | Everything in the context already belongs to the person who sees the output |

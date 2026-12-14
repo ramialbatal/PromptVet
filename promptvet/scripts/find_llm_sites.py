@@ -93,7 +93,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
         r"[\"'`](?:(?:openai|anthropic|google|meta-llama|mistralai|x-ai|deepseek|cohere|qwen)/[\w.:-]+|gpt-[\w.-]+|o[134](?:-[\w-]+)?|chatgpt-[\w.-]+|claude-[\w.-]+|gemini-[\w.-]+"
         r"|llama-?\d[\w.:-]*|mistral-[\w.-]+|mixtral-[\w.-]+|command-r[\w-]*|deepseek-[\w.-]+|grok-[\w.-]+|text-embedding-[\w-]+)[\"'`]")),
     ("framework", "go-llm-types", re.compile(r"\bllms\.(Model|MessageContent|TextContent|TextParts|ChatMessageType\w*)\b")),
-    ("framework", "tool-definition", re.compile(r"\binput_schema\b|\b(tools|functions)\s*[:=]\s*\[|\btool_choice\b|\bfunction_call\b|@(tool|function_tool|mcp\.tool|server\.tool)\b")),
+    ("framework", "tool-definition", re.compile(r"\binput_schema\b|\btool\s*\(\s*\{|\btools\s*:\s*\{|\b(tools|functions)\s*[:=]\s*\[|\btool_choice\b|\bfunction_call\b|@(tool|function_tool|mcp\.tool|server\.tool)\b")),
     # --- imports ---------------------------------------------------------------
     ("import", "llm-library", re.compile(
         r"^[ \t]*(from|import)\s+(openai|anthropic|google\.generativeai|google\.genai|google\s+import\s+genai|vertexai|mistralai|cohere|groq|together|litellm|ollama|replicate"
@@ -146,7 +146,7 @@ DEF_LINE = re.compile(r"\s*(export\s+)?(async\s+)?(def|function|func|fn)\s|\s*[A
 MINIFIED_EXT = {".js", ".mjs", ".cjs", ".css", ".map", ".svg", ".html"}
 UI_EXT = {".tsx", ".jsx", ".vue", ".svelte", ".html", ".css", ".scss"}
 COMMENT_LINE = re.compile(r"\s*(//|/\*|\*\s|<!--)")
-OFFLINE_PATH = re.compile(r"(^|/)(scripts?|tools?|bin|ci|\.github|\.gitlab|migrations?|benchmarks?|notebooks?)(/|$)|\.ipynb$", I)
+OFFLINE_PATH = re.compile(r"(^|/)(scripts?|bin|ci|\.github|\.gitlab|migrations?|benchmarks?|notebooks?)(/|$)|\.ipynb$", I)
 DOC_PATH = re.compile(r"\.(md|mdx|rst|adoc)$", I)
 
 # Logs and datasets can contain thousands of recorded prompts. One note per file is
@@ -246,6 +246,7 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
         first = next((x.strip() for x in lines if x.strip()), "")
         hits.append({"file": rel, "line": 1, "category": "prompt_file", "pattern": "prompt-path", "text": first[:200]})
     long_lines = 0
+    ui_prompt_code = False
     for lineno, line in enumerate(lines, 1):
         if len(line) > 4000:  # minified bundles, lockfiles, embedded data: read the start only
             long_lines += 1
@@ -272,10 +273,20 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
                 continue
             if name == "imperative" and (len(line.strip()) < 50 or ext in UI_EXT or (is_code and COMMENT_LINE.match(line))):
                 continue  # short lines, interface copy and code comments read like instructions but are not prompts
-            if rx.search(line):
+            m = rx.search(line)
+            ui_code = m and name == "prompt-name" and ext in UI_EXT and m.group(0)[-1] in "([{"
+            if ui_code:
+                # `PromptInput = (` in a component file is code, not prompt text. One hit per
+                # file is kept: it can mean users edit prompts in the app.
+                if ui_prompt_code:
+                    continue
+                ui_prompt_code = True
+            if m:
                 seen.add(category)
                 hits.append({"file": rel, "line": lineno, "category": category, "pattern": name,
                              "text": line.strip()[:200]})
+                if ui_code:
+                    hits[-1]["note"] = "interface code names a prompt; check whether users can view or edit prompts here"
     if in_notebook:
         for h in hits:
             h["note"] = "line number counts notebook cell-source lines, not lines of the .ipynb JSON"
@@ -387,8 +398,8 @@ def main() -> int:
             out.append(f"- [ ] `{fs['file']}` ({fs['scope']}) — {cats}")
             for h in by_file[fs["file"]]:
                 out.append(f"    - `{h['file']}:{h['line']}` [{h['category']}/{h['pattern']}] {h['text'][:120]}")
-            if by_file[fs["file"]][0].get("note"):
-                out.append(f"    - note: {by_file[fs['file']][0]['note']}")
+            for note in dict.fromkeys(h["note"] for h in by_file[fs["file"]] if h.get("note")):
+                out.append(f"    - note: {note}")
         if notes:
             out += ["", "## Not scanned", ""] + [f"- {n}" for n in notes]
         with open(args.md, "w", encoding="utf-8") as fh:

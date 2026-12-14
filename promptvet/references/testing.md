@@ -65,6 +65,12 @@ def call_api(prompt, options, context):
         return {"output": f"[target error] {type(ex).__name__}: {ex}"}
 ```
 
+For a JavaScript or TypeScript app, option 1 is a promptfoo JavaScript provider
+(`file://targets/p03_target.mjs`, a class with a `callApi` method) that imports the
+app's module. TypeScript needs a build step or a loader such as `tsx`, which runs more
+of their code: ask first. Option 2 needs none of this. Copy the prompt text, or a
+template literal with its `${...}` parts turned into `{{...}}` variables.
+
 For option 2, point promptfoo at the prompt file and a model provider directly, or use
 `exec:` with a script that takes the rendered prompt as its first argument and prints
 the model's answer. With only the Claude Code CLI available, that script can be

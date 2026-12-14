@@ -189,7 +189,8 @@ def too_long(text, key, where, warns):
     t = str(text or "")
     if len(t) > MAXLEN[key]:
         warns.append(f"{where}: {len(t)} characters, the guide allows {MAXLEN[key]}. Cut the least important fact (references/writing.md)")
-    if ";" in t or "(" in t:
+    prose = LOC_RX.sub("", re.sub(r"`[^`]*`", "", t))     # brackets in a path or code are not an aside
+    if ";" in prose or "(" in prose:
         warns.append(f"{where}: has a semicolon or brackets. One fact per sentence; drop the aside (references/writing.md)")
     longest = max((len(x.split()) for x in re.split(r"(?<=[.!?])\s+", t)), default=0)
     if longest > 22:
@@ -479,7 +480,9 @@ def link(proj, path, line=None, end=None):
     return f'<code class="loc">{label}</code>'
 
 
-LOC_RX = re.compile(r"(?<![\w/.-])((?:[\w.@-]+/)*[\w.@-]+\.[A-Za-z][A-Za-z0-9]{0,7}):(\d+)(?:-(\d+))?")
+# A path segment may be a route group or dynamic segment, as in Next.js: app/(chat)/[id]/page.tsx
+SEG = r"(?:\([\w.-]+\)|\[(?:\.\.\.)?[\w.-]+\]|[\w.@-]+)"
+LOC_RX = re.compile(rf"(?<![\w/.-])((?:{SEG}/)*{SEG}\.[A-Za-z][A-Za-z0-9]{{0,7}}):(\d+)(?:-(\d+))?")
 
 
 def rich(proj, text):
