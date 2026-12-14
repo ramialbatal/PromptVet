@@ -237,11 +237,11 @@ class Hardening(TempDirCase):
 
     def test_fix_list_link_is_quoted(self):
         path = self.write("q/prompt-audit.json", minimal())
-        fixes = os.path.join(self.tmp, "q", 'my "fixes" #1.md')
+        fixes = os.path.join(self.tmp, "q", "my fixes #1 & more.md")
         r = run("build_dashboard.py", path, "--fixes", fixes)
         self.assertEqual(r.returncode, 0, r.stderr)
         html = read_text(os.path.join(self.tmp, "q", "dashboard.html"))
-        self.assertIn('href="./my%20%22fixes%22%20%231.md"', html)
+        self.assertIn('href="./my%20fixes%20%231%20%26%20more.md"', html)
 
 
 if __name__ == "__main__":

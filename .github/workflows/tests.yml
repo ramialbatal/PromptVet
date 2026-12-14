@@ -14,13 +14,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python: ["3.10", "3.11", "3.12", "3.13"]
         include:
+          - os: ubuntu-22.04          # newer runners no longer offer Python 3.9
+            python: "3.9"
           - os: macos-latest
             python: "3.13"
           - os: windows-latest
             python: "3.13"
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -178,6 +178,7 @@ class EdgeCases(ScanCase):
         self.assertNotIn("package-lock.json", {h["file"] for h in d["hits"]})
         self.assertIn(2, self.lines_of(d, "pkg/tools.py"))
 
+    @unittest.skipIf(os.name == "nt", "these file names are not allowed on Windows")
     def test_hostile_names_do_not_break_the_worklist(self):
         self.write("repo/# Notes\n- [x] fake.py", "SYSTEM_PROMPT = 'You are a judge.'\n")
         self.write("repo/<img src=x onerror=alert(1)>.py", "SYSTEM_PROMPT = 'You are a judge.'\n")
