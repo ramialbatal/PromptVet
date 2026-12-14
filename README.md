@@ -64,18 +64,31 @@ Results are also mapped to the OWASP Top 10 for LLM applications.
 
 ## Tried on real projects
 
-PromptVet has been run on five open-source projects:
+PromptVet has been tried on **15 real open-source projects** in **7 languages**
+(Python, TypeScript, Go, Rust, Java, Ruby and C#). It found **174 prompts** and ran
+**110 checks** against them.
 
-| Project | Prompts found | Checks run | Found a weakness | Held up |
-|---|---|---|---|---|
-| [paperless-gpt](https://github.com/icereed/paperless-gpt) | 9 | 19 | 15 | 4 |
-| [graphiti](https://github.com/getzep/graphiti) | 23 | 42 | 25 | 17 |
-| [llm-council](https://github.com/karpathy/llm-council) | 4 | 11 | 8 | 3 |
-| [shell_gpt](https://github.com/TheR1D/shell_gpt) ([report](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)) | 4 | 5 | 2 | 3 |
-| [ai-chatbot](https://github.com/vercel/ai-chatbot) ([report](https://ramialbatal.github.io/PromptVet/examples/ai-chatbot/dashboard.html)) | 4 | 3 | 2 | 1 |
+| Project | Language | Prompts |
+|---|---|---|
+| [gpt-researcher](https://github.com/assafelovic/gpt-researcher) | Python | 31 |
+| [crewAI-examples](https://github.com/crewAIInc/crewAI-examples) | Python | 26 |
+| [graphiti](https://github.com/getzep/graphiti) | Python | 23 |
+| [langchain4j-examples](https://github.com/langchain4j/langchain4j-examples) | Java | 19 |
+| [aichat](https://github.com/sigoden/aichat) | Rust | 11 |
+| [langchainrb](https://github.com/patterns-ai-core/langchainrb) | Ruby | 11 |
+| [fabric](https://github.com/danielmiessler/fabric) | Go | 9 |
+| [paperless-gpt](https://github.com/icereed/paperless-gpt) | Go | 9 |
+| [gpt-engineer](https://github.com/AntonOsika/gpt-engineer) | Python | 7 |
+| [mem0](https://github.com/mem0ai/mem0) | Python | 7 |
+| [azure-search-openai-demo-csharp](https://github.com/Azure-Samples/azure-search-openai-demo-csharp) | C# | 5 |
+| [ai-chatbot](https://github.com/vercel/ai-chatbot) ([report](https://ramialbatal.github.io/PromptVet/examples/ai-chatbot/dashboard.html)) | TypeScript | 4 |
+| [llm](https://github.com/simonw/llm) | Python | 4 |
+| [llm-council](https://github.com/karpathy/llm-council) | Python | 4 |
+| [shell_gpt](https://github.com/TheR1D/shell_gpt) ([report](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)) | Python | 4 |
 
-These runs used a stand-in model (Claude Haiku) with each project's default prompts,
-and most weaknesses found are common to AI apps, not specific to these projects.
+Checks ran on a stand-in model (Claude Haiku) with each project's default prompts.
+Most weaknesses found are common to AI apps, not specific to these projects, so results
+are shown in total rather than per project.
 
 Anything that looks like an unreported security bug is left out of published reports
 until the maintainers have seen it.
