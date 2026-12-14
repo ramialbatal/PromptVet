@@ -19,6 +19,9 @@ def patterns_for(line: str) -> set:
 # (line, pattern that must match). One row per thing a real audit needed the scanner to see.
 MUST_MATCH = [
     ("You MUST answer in JSON.", "persona"),
+    ('    system_reminder = """# *SEARCH/REPLACE block* Rules:', "prompt-name"),
+    ('    next_step_template: str = "Observation: {{observation}}"', "prompt-name"),
+    ('const LIVE_DESCRIPTION: &str = "Live original evidence by topic. Search and read any channel.";', "prompt-constant"),
     ('SUMMARY_PROMPT = "Summarize the conversation below in three short bullet points for the user."', "prompt-constant"),
     ("REVIEW_RULES = (", "prompt-constant"),
     ('SYSTEM_MSG = """You are a helpful assistant."""', "prompt-constant"),
