@@ -25,6 +25,9 @@ import stat
 import sys
 from collections import Counter, defaultdict
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # works under python -I too
+from _common import InputError, md_code, md_text, same_file, write_atomic
+
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "vendor", "dist", "build", "out", "target",
     ".venv", "venv", "env", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
@@ -52,7 +55,7 @@ TEXT_EXT = {
 #   prompt_var  a variable, key or argument named like a prompt
 #   prompt_text wording that reads like instructions to a model
 #   role        chat-message role markers
-I = re.IGNORECASE
+ICASE = re.IGNORECASE
 PATTERNS: list[tuple[str, str, re.Pattern]] = [
     # --- calls -----------------------------------------------------------------
     ("call", "openai-chat", re.compile(r"\bchat\.completions\.(?:with_(?:raw|streaming)_response\.)?(create|parse|stream)\b")),
@@ -73,7 +76,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     # JVM and .NET clients: langchain4j / Spring AI (`chatModel.chat(`, `chatClient.prompt()`), Semantic Kernel, Azure OpenAI.
     ("call", "jvm-dotnet", re.compile(r"\b\w*(?:[cC]hat|[lL]anguage|[sS]treaming)?[mM]odel\.(chat|generate)\s*\(|\bchatClient\.prompt\s*\(|\.(InvokePromptAsync|InvokeAsync|GetChatMessageContentsAsync|GetChatMessageContentAsync|GetStreamingChatMessageContentsAsync|GetChatCompletions(Streaming)?Async|CompleteChat(Streaming)?(Async)?|GetImageGenerationsAsync|GetEmbeddingsAsync|GenerateEmbeddings?Async|GetResponseAsync|GetStreamingResponseAsync)\s*\(")),
     ("call", "ollama", re.compile(r"\bollama\.(chat|generate|embed(dings)?)\s*\(")),
-    ("call", "cohere-mistral-groq", re.compile(r"\b(co|cohere|mistral|groq)\w*\.(chat(\.complete|\.stream)?|generate|classify|summarize|rerank)\s*\(", I)),
+    ("call", "cohere-mistral-groq", re.compile(r"\b(co|cohere|mistral|groq)\w*\.(chat(\.complete|\.stream)?|generate|classify|summarize|rerank)\s*\(", ICASE)),
     ("call", "huggingface", re.compile(r"\b(text_generation|chat_completion)\s*\(|\bpipeline\s*\(\s*[\"'](text-generation|text2text-generation|summarization|zero-shot-classification|conversational|question-answering|translation)")),
     ("call", "replicate", re.compile(r"\breplicate\.(run|stream|predictions\.create)\s*\(")),
     ("call", "generic-run", re.compile(r"\.(invoke|ainvoke|predict|apredict|batch|abatch|astream|stream|run|arun|call_as_llm|generate_prompt)\s*\(")),
@@ -90,12 +93,12 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("framework", "langchain-prompt", re.compile(r"\b(ChatPromptTemplate|PromptTemplate|FewShotPromptTemplate|MessagesPlaceholder|SystemMessagePromptTemplate|HumanMessagePromptTemplate)\b")),
     ("framework", "langchain-message", re.compile(r"\b(SystemMessage|HumanMessage|AIMessage)\s*\(")),
     ("framework", "langchain-model", re.compile(r"\b(Chat(OpenAI|Anthropic|GoogleGenerativeAI|VertexAI|Bedrock\w*|Ollama|Mistral\w*|Groq|Cohere)|AzureChatOpenAI|init_chat_model|LLMChain|create_react_agent|AgentExecutor|with_structured_output)\b")),
-    ("framework", "prompt-hub", re.compile(r"\bhub\.pull\s*\(|\b(langfuse|promptlayer|humanloop|braintrust|portkey|helicone)\b[^\n]{0,60}\b(get_prompt|prompts?\.(get|pull|render)|load_prompt|run)\b", I)),
+    ("framework", "prompt-hub", re.compile(r"\bhub\.pull\s*\(|\b(langfuse|promptlayer|humanloop|braintrust|portkey|helicone)\b[^\n]{0,60}\b(get_prompt|prompts?\.(get|pull|render)|load_prompt|run)\b", ICASE)),
     ("framework", "dspy", re.compile(r"\bdspy\.(Signature|Predict|ChainOfThought|ReAct|Module|InputField|OutputField)\b")),
     ("framework", "pydantic-ai-instructor", re.compile(r"\binstructor\.(from_\w+|patch)\s*\(|\bresponse_model\s*=|\bAgent\s*\([^)\n]{0,120}(model|system_prompt|instructions)\s*=")),
     ("framework", "semantic-kernel-etc", re.compile(r"(?:^[ \t]*(?:from|import)\s+|require\(\s*[\"']|from\s+[\"'])@?(semantic_kernel|semantic-kernel|autogen|crewai|haystack|guidance|outlines|marvin|mirascope|baml_client|promptflow)\b")),
     ("model_id", "model-name", re.compile(
-        r"[\"'`](?:(?:openai|anthropic|google|meta-llama|mistralai|x-ai|deepseek|cohere|qwen)/[\w.:]*[\d-][\w.:-]*|gpt-(?:\d|4o|image|realtime|oss|audio|4\.)[\w.-]*|o[134](?:-[\w-]+)?|chatgpt-[\w.-]+|claude-[\w.-]+|gemini-[\w.-]+"
+        r"[\"'`](?:(?:openai|anthropic|google|meta-llama|mistralai|x-ai|deepseek|cohere|qwen)/(?=[\w.:-]*[\d-])[\w.:-]+|gpt-(?:\d|4o|image|realtime|oss|audio|4\.)[\w.-]*|o[134](?:-[\w-]+)?|chatgpt-[\w.-]+|claude-[\w.-]+|gemini-[\w.-]+"
         r"|llama-?\d[\w.:-]*|mistral-[\w.-]+|mixtral-[\w.-]+|command-r[\w-]*|deepseek-[\w.-]+|grok-[\w.-]+|text-embedding-[\w-]+)[\"'`]")),
     ("prompt_var", "prompt-annotation", re.compile(r"^\s*@(SystemMessage|UserMessage|StructuredPrompt|AiService|Agent|SystemPrompt|UserPrompt)\b|\b(SystemMessage|UserMessage|AiMessage|PromptTemplate|SystemPromptTemplate)\.from\s*\(")),
     ("framework", "go-llm-types", re.compile(r"\bllms\.(Model|MessageContent|TextContent|TextParts|ChatMessageType\w*)\b")),
@@ -115,21 +118,21 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
         r"|^[ \t]*use\s+(async_openai|openai_api_rust|anthropic|ollama_rs|rig|genai)::", re.M)),
     # --- prompt-looking names ---------------------------------------------------
     ("prompt_var", "prompt-name", re.compile(
-        r"(?<![\w.])[\w.]*(prompt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|judge_?(template|criteria))[\w]*(?:\s*:\s*[&\w<>\[\]'.,| ]{1,40}?)?\s*(?::=|[:=])\s*(\(|\[|\{|[$@]{0,2}f?r?#*[\"'`]|dedent|textwrap|`|<<|include_str!|[A-Za-z_][\w.]*\()", I)),
+        r"(?<![\w.])[\w.]*(prompt|system_?(message|msg|instruction|text)|sys_?msg|instructions?|persona|preamble|few_?shot|meta_?prompt|rubric|grader|judge_?(template|criteria))[\w]*(?:\s*:\s*[&\w<>\[\]'.,|][&\w<>\[\]'.,| ]{0,39}?)?\s*(?::=|[:=])\s*(\(|\[|\{|[$@]{0,2}f?r?#*[\"'`]|dedent|textwrap|`|<<|include_str!|[A-Za-z_][\w.]*\()", ICASE)),
     # Upper-case prompt constants, optionally typed (`NAME: &str =`, `NAME: Final =`), with any string form.
-    ("prompt_var", "prompt-constant", re.compile(r"\b[A-Z][A-Z0-9_]*(?:ROLE|PERSONA|TEMPLATE|INSTRUCTIONS?|RULES|GUIDELINES|PROMPT|SUFFIX|PREFIX|CONTEXT|MESSAGE|MSG|PREAMBLE|DIRECTIVE|GUIDANCE|DESCRIPTION)(?:\s*:\s*[&\w<>\[\]'., ]{1,40}?)?\s*[:=]\s*(?:[fr]?(\"\"\"|'''|`)|r#*\"|[$@]{1,2}\")")),
+    ("prompt_var", "prompt-constant", re.compile(r"\b[A-Z][A-Z0-9_]*(?:ROLE|PERSONA|TEMPLATE|INSTRUCTIONS?|RULES|GUIDELINES|PROMPT|SUFFIX|PREFIX|CONTEXT|MESSAGE|MSG|PREAMBLE|DIRECTIVE|GUIDANCE|DESCRIPTION)(?:\s*:\s*[&\w<>\[\]'.,][&\w<>\[\]'., ]{0,39}?)?\s*[:=]\s*(?:[fr]?(\"\"\"|'''|`)|r#*\"|[$@]{1,2}\")")),
     # Agent frameworks that build the prompt from fields (CrewAI role/goal/backstory, task
     # description/expected_output), in Python keyword arguments or YAML keys.
     ("prompt_var", "agent-fields", re.compile(r"\b(backstory|expected_output)\s*[=:]|^\s*goal\s*:\s*[>|]?\s*[\"'\w]|^\s*role\s*:\s*([>|]|[\"']?\w+\s+\w+)")),
     ("prompt_var", "agent-kwargs", re.compile(r"\b(goal|role|description)\s*=\s*(dedent|textwrap\.dedent)?\s*\(?\s*f?[\"']{1,3}[A-Z]")),
     # Tool and schema descriptions in classes: the model reads these.
     ("prompt_var", "described-field", re.compile(r"\bdescription\s*:\s*str\s*=|\bField\s*\([^)\n]{0,80}\bdescription\s*=")),
-    # Files compiled into the binary: often the only link between prompt files and the code.
     ("prompt_var", "output-schema", re.compile(r"\b(output_pydantic|output_json|response_format|output_type|result_type|output_schema)\s*=\s*(?!None\b|True\b|False\b)[A-Z]\w*\b")),
+    # Files compiled into the binary: often the only link between prompt files and the code.
     ("prompt_var", "embedded-file", re.compile(r"\binclude_(str|bytes)!\s*\(|#\[folder\s*=|#\[derive\([^)]*\b(Rust)?Embed\b|^\s*//go:embed\s")),
-    ("prompt_var", "prompt-kwarg", re.compile(r"\b(system|system_prompt|systemPrompt|system_instruction|systemInstruction|instructions|prompt|preamble)\s*[:=]\s*(f?r?[\"'`]|\w)", )),
-    ("prompt_var", "prompt-file-load", re.compile(r"(open|read_text|readFile(Sync)?|load|get_template|render|read)\s*\([^)\n]{0,120}(prompt|\.j2|\.jinja|\.tmpl|\.prompty?|system[_-]?message|instruction)", I)),
-    ("prompt_var", "prompt-path-string", re.compile(r"[\"'`][^\"'`\n]{0,80}(prompts?|instructions?|few[_-]?shots?)[^\"'`\n]{0,80}\.(txt|md|ya?ml|json|j2|jinja2?|tmpl|tpl|hbs|prompty?)[\"'`]|(?<![=\w])[\"'`]prompts[\"'`]", I)),
+    ("prompt_var", "prompt-kwarg", re.compile(r"\b(system|system_prompt|systemPrompt|system_instruction|systemInstruction|instructions|prompt|preamble)\s*[:=]\s*(f?r?[\"'`]|\w)")),
+    ("prompt_var", "prompt-file-load", re.compile(r"(open|read_text|readFile(Sync)?|load|get_template|render|read)\s*\([^)\n]{0,120}(prompt|\.j2|\.jinja|\.tmpl|\.prompty?|system[_-]?message|instruction)", ICASE)),
+    ("prompt_var", "prompt-path-string", re.compile(r"[\"'`][^\"'`\n]{0,80}(prompts?|instructions?|few[_-]?shots?)[^\"'`\n]{0,80}\.(txt|md|ya?ml|json|j2|jinja2?|tmpl|tpl|hbs|prompty?)[\"'`]|(?<![=\w])[\"'`]prompts[\"'`]", ICASE)),
     # A template compiled from a variable: if that variable is user input, the user writes the prompt
     # (and, with a rich template engine, may reach functions the author never meant to expose).
     ("prompt_var", "template-from-variable", re.compile(
@@ -138,16 +141,16 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     # Filling a template placeholder: where outside text is spliced into a prompt file.
     ("prompt_var", "placeholder-fill", re.compile(r"\b(ReplaceAll|Replace|replace|replaceAll|sub|gsub)\s*\([^)\n]{0,80}[\"'`]\{\{\s*[\w.]+\s*\}\}[\"'`]")),
     # --- prompt-looking wording --------------------------------------------------
-    ("prompt_text", "persona", re.compile(r"\byou(?:'re| are) (?:a|an|the) [a-z][\w -]{2,50}|\bact as (?:a|an|the)\b|\byou will be (?:given|provided|acting|shown)\b|\byour (?:task|job|role|goal) is\b", I)),
+    ("prompt_text", "persona", re.compile(r"\byou(?:'re| are) (?:a|an|the) [a-z][\w -]{2,50}|\bact as (?:a|an|the)\b|\byou will be (?:given|provided|acting|shown)\b|\byour (?:task|job|role|goal) is\b", ICASE)),
     ("prompt_text", "output-instruction", re.compile(
         r"\b(?:respond|reply|answer|return|output|provide|give) (?:with )?(?:only|just|exactly|in (?:valid )?json|as (?:a )?json|strictly)\b|\bdo not (?:explain|include any|add any|output anything)\b"
         r"|\b(?:classify|categori[sz]e|summari[sz]e|translate|extract|rewrite|rate|score) (?:the|this|each|following)\b|\bchoose (?:one|exactly one) of\b|\bone of the following\b"
-        r"|\bthink step[- ]by[- ]step\b|\b(?:must|needs? to|should) be (?:a |an )?(?:valid )?json\b|\banswer (?:the )?questions? based on\b|\bgiven the following\b|\buse this (?:tool |function )?(?:to|when)\b|\busing the (?:above|following|provided) (?:information|context|data|text)\b|\bprovided the (?:main )?(?:topic|question|query|context)\b|\b(?:analy[sz]e|synthesi[sz]e) (?:the|this|these|each|all|following)\b|\bbased on the (?:above|following|context|conversation)\b|\buse the (?:context|following (?:context|information))\b", I)),
+        r"|\bthink step[- ]by[- ]step\b|\b(?:must|needs? to|should) be (?:a |an )?(?:valid )?json\b|\banswer (?:the )?questions? based on\b|\bgiven the following\b|\buse this (?:tool |function )?(?:to|when)\b|\busing the (?:above|following|provided) (?:information|context|data|text)\b|\bprovided the (?:main )?(?:topic|question|query|context)\b|\b(?:analy[sz]e|synthesi[sz]e) (?:the|this|these|each|all|following)\b|\bbased on the (?:above|following|context|conversation)\b|\buse the (?:context|following (?:context|information))\b", ICASE)),
     ("prompt_text", "imperative", re.compile(
         r"(?:^|[\"'`>:]\s*|\.\s+)(?:please\s+)?(?:convert|turn|write|suggest|generate|list|identify|determine|decide|find|fix|correct|format|normali[sz]e|parse|explain|describe|compare|evaluate|check|detect|answer|draft|compose|rephrase|paraphrase|shorten|expand|label|tag|pick|select|rank)"
-        r" (?:this|the|these|that|a|an|up to|one|two|three|each|all|any|whether|if|which)\b", I)),
+        r" (?:this|the|these|that|a|an|up to|one|two|three|each|all|any|whether|if|which)\b", ICASE)),
     # Tags are lower-case only, so C# `Func<Task>` is not a <task> tag.
-    ("prompt_text", "delimiters", re.compile(r"(?:(?<![\w.])|(?<=\\[nt]))<\/?(?i:instructions|context|example|examples|document|documents|user_input|task|rules|output_format|thinking|sources?)>|(?i:###\s*(Instruction|Input|Response|Context|Task)\b|##\s*(Sources?|End|Context|Question|Answer)\s*##|(?:={6,}|-{6,})\s*(?:BEGIN|END|\{\w+\})|\\n\\nHuman:|\bHuman:.{0,80}\bAssistant:)")),
+    ("prompt_text", "delimiters", re.compile(r"(?:(?<![\w.])|(?<=\\[nt]))<\/?(?i:instructions|context|example|examples|document|documents|user_input|task|rules|output_format|thinking|sources?)>|(?i:###\s*(Instruction|Input|Response|Context|Task)\b|##\s*(Sources?|End|Context|Question|Answer)\s*##|(?<![=-])(?:={6,}(?!=)|-{6,}(?!-))\s*(?:BEGIN|END|\{\w+\})|\\n\\nHuman:|\bHuman:.{0,80}\bAssistant:)")),
     # --- chat roles ------------------------------------------------------------
     ("role", "role-marker", re.compile(r"[\"']?role[\"']?\s*[:=]\s*[\"'`](system|user|assistant|developer|tool)[\"'`]"
                                        r"|\b(ChatMessageRole|MessageRole|Role|ChatRole|AuthorRole)\.?(System|User|Assistant|Developer)\b"
@@ -171,20 +174,29 @@ PROMPT_PATH = re.compile(
     r"|(^|/)(agents?|tasks?|crews?)\.ya?ml$"   # CrewAI-style agent and task configs
     r"|(^|/)patterns/[^/]+/(?!README)[^/]+\.(md|txt)$"   # prompt libraries: one folder per prompt
     r"|(^|/)(roles?|presets?)/(?!README)[^/]+\.(md|txt)$|(^|/)system(_prompt)?\.(md|txt)$"
-    r"|" + TOOLING, I)
+    r"|" + TOOLING, ICASE)
 
 GATED = {"langchain-prompt", "generic-run", "generic-query", "pydantic-ai-instructor", "tool-definition", "described-field", "agent-kwargs"}
 # A definition is not a call: `def f(`, `func f(`, and a Go interface method (`Name(ctx context.Context) error`).
-DEF_LINE = re.compile(r"\s*(?:(?:public|private|protected|static|async|override|final|virtual)\s+)*(?!(?:if|for|while|switch|catch|return|await|new|else)\b)[\w<>\[\], ]*?\b\w+\s*\([^()]*\)\s*(?::\s*[^={;]+)?(?:throws [\w., ]+)?\{\s*$|\s*(?:(?:export|default|pub(?:\([^)]*\))?|public|private|protected|internal|static|async|unsafe|const|override)\s+)*(def|function|func|fn)\s|\s*[A-Za-z_]\w*\s*\(\s*\w+\s+[\w.*\[\]]+\s*[,)]")
-# A function named for a prompt (`def generate_report_prompt(`, `function buildPrompt(`): its returned
-# string is the prompt, whatever its wording. Any other definition line ends the function.
-PROMPT_FN = re.compile(r"\s*(?:(?:export|async|static|public|private|pub)\s+)*(?:def|function|func|fn)\s+(?:(\w*(?:prompt|Prompt|PROMPT|instruction|Instruction)\w*)|\w+)\s*\(")
+DEF_LINE = re.compile(r"\s*(?:(?:public|private|protected|static|async|override|final|virtual)\s+)*(?!(?:if|for|while|switch|catch|return|await|new|else)\b)(?:[\w<>\[\],][\w<>\[\], ]*?)?\b\w+\s*\([^()]*\)\s*(?::\s*[^={;]+)?(?:throws [\w., ]+)?\{\s*$|\s*(?:(?:export|default|pub(?:\([^)]*\))?|public|private|protected|internal|static|async|unsafe|const|override)\s+)*(def|function|func|fn)\s|\s*[A-Za-z_]\w*\s*\(\s*\w+\s+[\w.*\[\]]+\s*[,)]")
+# A function named for a prompt (`def generate_report_prompt(`, `function buildPrompt(`, Go
+# `func (s *Svc) SystemPrompt(`): its returned string is the prompt, whatever its wording.
+FN_DEF = re.compile(r"\s*(?:(?:export|default|async|static|public|private|protected|pub|override)\s+)*(?:def|function|func|fn)\s+(?:\([^()\n]{0,80}\)\s*)?(\w+)\s*[(<\[]")
+PROMPTISH_NAME = re.compile(r"prompt|instruction", ICASE)
+CLASS_LINE = re.compile(r"\s*(?:(?:export|default|public|private|abstract|final|data)\s+)*(?:class|struct|impl|interface|module)\b")
 TOOL_MODULE = re.compile(r"(^|/)(?!test_)(tools?|[\w-]*_tools?)(/[^/]+)?\.py$|(^|/)tools?/", re.I)
 TOOL_DECORATOR = re.compile(r"\s*@(tool|function_tool|mcp\.tool|server\.tool|\w+\.tool|kernel_function|llm\.hookimpl)\b")
 PY_DEF = re.compile(r"\s*(async\s+)?def\s+(?!_)\w+\s*\(")
+ANY_PY_BLOCK = re.compile(r"\s*(?:async\s+)?(?:def|class)\s")
+PY_TRAILING_COMMENT = re.compile(r"\s+#[^\"']*$")
 DOCSTRING_START = re.compile(r"\s*[rRuU]?(\"\"\"|\'\'\'|\"|\')")
-PROMPT_RETURN = re.compile(r"\s*return\s+\(?\s*(?:[fFrRbB]{0,2}(\"\"\"|\'\'\'|[\"\']|`)|dedent|textwrap)")
+PROMPT_RETURN = re.compile(r"\s*return\s+(?:\(\s*)?(?:[fFrRbB]{0,2}(\"\"\"|\'\'\'|[\"\']|`)|dedent|textwrap)")
 HELP_TEXT = re.compile(r"\b(help|metavar|short_help|epilog)\s*=\s*[\"']|\.(option|argument|add_argument)\s*\(", re.I)
+LINE_CAP = 4000     # longer lines (minified code, embedded data) are scanned in their start only
+TEXT_CAP = 200      # characters of each hit's line kept in the JSON
+MD_TEXT_CAP = 120   # and in the worklist
+LIST_CAP = 25       # names listed in one note
+SNIFF_BYTES = 4096  # bytes read to tell text from binary
 MODEL_ID_CAP = 10   # a model table lists hundreds of names; the first few show where it is
 # File types that are never text worth reading; anything else that is skipped is listed in the notes.
 NOT_TEXT_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".bmp", ".tiff", ".pdf", ".zip", ".gz", ".tgz",
@@ -192,27 +204,25 @@ NOT_TEXT_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".bmp"
                 ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".wav", ".mov", ".avi", ".webm", ".ogg",
                 ".lock", ".sum", ".map", ".bin", ".pt", ".onnx", ".safetensors", ".parquet", ".db", ".sqlite", ".DS_Store",
                 ".ipynb_checkpoints", ".snap", ".pem", ".key", ".crt", ".p12", ".icns", ".psd", ".ai", ".sketch", ".fig"}
-UNSCANNED_EXT: Counter = Counter()
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "uv.lock", "Pipfile.lock",
              "Cargo.lock", "Gemfile.lock", "composer.lock", "go.sum", "packages.lock.json", "bun.lockb", "pdm.lock"}
-FILES_READ = 0
 MINIFIED_EXT = {".js", ".mjs", ".cjs", ".css", ".map", ".svg", ".html"}
 UI_EXT = {".razor", ".cshtml", ".tsx", ".jsx", ".vue", ".svelte", ".html", ".css", ".scss"}
 COMMENT_LINE = re.compile(r"\s*(//|/\*|\*\s|<!--)")
-HASH_COMMENT_EXT = {".py", ".rb", ".sh", ".bash", ".zsh", ".r", ".ex", ".exs", ".jl"}
+HASH_COMMENT_EXT = {".py", ".ipynb", ".rb", ".sh", ".bash", ".zsh", ".r", ".ex", ".exs", ".jl"}
 HASH_COMMENT = re.compile(r"\s*#(?![!\[{])")   # not a shebang, Rust attribute or string interpolation
-OFFLINE_PATH = re.compile(r"(^|/)(scripts?|bin|ci|\.github|\.gitlab|migrations?|[\w-]*benchmarks?[\w-]*|notebooks?)(/|$)|_benchmarks?\.\w+$|\.ipynb$", I)
-DOC_PATH = re.compile(r"\.(md|mdx|rst|adoc)$", I)
+OFFLINE_PATH = re.compile(r"(^|/)(scripts?|bin|ci|\.github|\.gitlab|migrations?|[\w-]*benchmarks?[\w-]*|notebooks?)(/|$)|_benchmarks?\.\w+$|\.ipynb$", ICASE)
+DOC_PATH = re.compile(r"\.(md|mdx|rst|adoc)$", ICASE)
 
 # Logs and datasets can contain thousands of recorded prompts. One note per file is
 # enough, and worth having: recorded request/response pairs are test evidence later.
 DATA_EXT = {".jsonl", ".ndjson", ".log", ".csv", ".tsv"}
 DATA_SAMPLE = 3
 
-SHIPPED_EVALS = re.compile(r"(^|/)(lib|src)/(.*/)?evals?/", I)   # an evals module inside the library is product code
+SHIPPED_EVALS = re.compile(r"(^|/)(lib|src)/(.*/)?evals?/", ICASE)   # an evals module inside the library is product code
 JVM_SRC = re.compile(r"(^|/)src/main/(java|kotlin|scala|resources)/")
-TEST_PATH_JVM = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchmarks?|fixtures|docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec|Test|Tests|IT)\.\w+$", I)
-TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchmarks?|fixtures|examples?|docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec)\.\w+$|(^|/)test_[^/]+$", I)
+TEST_PATH_JVM = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchmarks?|fixtures|docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec|Test|Tests|IT)\.\w+$", ICASE)
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|specs|e2e|evals?|benchmarks?|fixtures|examples?|docs?|notebooks?)(/|$)|(_test|\.test|\.spec|_spec)\.\w+$|(^|/)test_[^/]+$", ICASE)
 
 
 def scope_of(rel: str) -> str:
@@ -231,60 +241,90 @@ def scope_of(rel: str) -> str:
     return "runtime"
 
 
+class ScanRun:
+    """What one scan has seen so far: kept per run, so calling main() twice counts each run alone."""
+
+    def __init__(self):
+        self.files_read = 0
+        self.unscanned_ext: Counter = Counter()
+
+
 def looks_binary(chunk: bytes) -> bool:
     return b"\0" in chunk
 
 
-def iter_files(root: str, exclude: set[str], skipped: list[str], notes: list[str], used: set[str]):
-    """Regular files under root. Symlinks are not followed, so nothing outside the repository is read."""
+def shown(rel: str) -> str:
+    """A path as printable text. A file name that is not valid UTF-8 keeps its bytes as \\xNN."""
+    return rel.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
+def capped(items: list, n: int = LIST_CAP) -> str:
+    return ", ".join(items[:n]) + (f" ... and {len(items) - n} more" if len(items) > n else "")
+
+
+def iter_files(root: str, exclude: set, skipped: list, notes: list, used: set):
+    """Regular files under root, in a stable order. Symlinks (and Windows junctions) are not
+    followed, so nothing outside the repository is read. Walks with its own stack, so a very
+    deep tree cannot exhaust Python's recursion limit."""
     links = []
-    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: notes.append(f"unreadable: {e.filename}")):
-        keep = []
-        for d in sorted(dirnames):
-            rel = os.path.relpath(os.path.join(dirpath, d), root).replace(os.sep, "/")
-            hit = {d, rel} & exclude
-            if os.path.islink(os.path.join(dirpath, d)):
-                links.append(rel + "/")
-            elif d in SKIP_DIRS or hit:
-                used.update(hit)
-                skipped.append(rel + "/")
-            else:
-                keep.append(d)
-        dirnames[:] = keep
-        for name in sorted(filenames):
-            full = os.path.join(dirpath, name)
+    stack = [root]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as it:
+                entries = sorted(it, key=lambda x: x.name)
+        except OSError:
+            notes.append(f"unreadable: {shown(os.path.relpath(folder, root))}")
+            continue
+        subdirs = []
+        for ent in entries:
+            rel = os.path.relpath(ent.path, root).replace(os.sep, "/")
             try:
-                st = os.lstat(full)
+                if ent.is_symlink() or getattr(ent, "is_junction", lambda: False)():
+                    links.append(shown(rel) + ("/" if ent.is_dir() else ""))
+                elif ent.is_dir(follow_symlinks=False):
+                    hit = {ent.name, rel} & exclude
+                    if ent.name in SKIP_DIRS or hit:
+                        used.update(hit)
+                        skipped.append(shown(rel) + "/")
+                    else:
+                        subdirs.append(ent.path)
+                elif ent.is_file(follow_symlinks=False):
+                    yield ent.path
             except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode):
-                yield full
-            elif stat.S_ISLNK(st.st_mode):
-                links.append(os.path.relpath(full, root).replace(os.sep, "/"))
+                notes.append(f"unreadable: {shown(rel)}")
+        stack.extend(reversed(subdirs))
     if links:
-        notes.append("symlinks not followed: " + ", ".join(links[:25]) + (f" ... and {len(links) - 25} more" if len(links) > 25 else ""))
+        notes.append("symlinks not followed: " + capped(links))
 
 
 def notebook_text(raw: str):
     """Flatten a notebook to its cell sources, one source line per output line.
     Returns (text, linemap): linemap[i] is the line of the .ipynb file that holds flattened
     line i+1, so hits can point into the real file; None when the layout is not the usual
-    one-string-per-line JSON (the hit then keeps the flattened number, with a note)."""
+    one-string-per-line JSON (the hit then keeps the flattened number, with a note).
+    Anything that is not a notebook's usual shape is scanned as plain text."""
     try:
         nb = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return raw, None
-    if not isinstance(nb, dict):
+    cells = nb.get("cells") if isinstance(nb, dict) else None
+    if not isinstance(cells, list):
         return raw, None
     raw_lines = raw.split("\n")
-    lines: list[str] = []
+    lines: list = []
     linemap: list | None = []
     pos = 0
-    for cell in nb.get("cells") or []:
+    for cell in cells:
         if not isinstance(cell, dict):
             continue
-        src = cell.get("source") or []
-        entries = src.split("\n") if isinstance(src, str) else [str(s).rstrip("\r\n") for s in src]
+        src = cell.get("source")
+        if isinstance(src, str):
+            entries = src.split("\n")
+        elif isinstance(src, list):
+            entries = [x.rstrip("\r\n") if isinstance(x, str) else "" for x in src]
+        else:
+            entries = []
         lines.extend(entries)
         lines.append("")
         if linemap is None:
@@ -309,7 +349,141 @@ def notebook_text(raw: str):
     return "\n".join(lines), linemap
 
 
-def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], name_of: dict):
+def read_file(path: str, max_bytes: int):
+    """(bytes, None) or (None, reason). Opens without following a symlink swapped in after the
+    walk, and checks it is still a regular file of an acceptable size."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        return None, f"unreadable ({exc.strerror or exc})"
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            return None, "not a regular file"
+        if st.st_size > max_bytes:
+            return None, f"skipped (larger than {max_bytes} bytes)"
+        return fh.read(max_bytes + 1), None
+
+
+UTF32_BOMS = (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")
+
+
+def decode(data: bytes):
+    """(text, None) or (None, why not). UTF-8 by default; UTF-16 and UTF-32 by their byte-order mark."""
+    if data[:4] in UTF32_BOMS:
+        try:
+            return data.decode("utf-32"), None
+        except UnicodeDecodeError:
+            return None, "not readable as UTF-32"
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        try:
+            return data.decode("utf-16"), None
+        except UnicodeDecodeError:          # FF FE that is not a UTF-16 mark: read it as UTF-8
+            pass
+    elif looks_binary(data[:SNIFF_BYTES]):
+        return None, "binary (or UTF-16 or UTF-32 text without a byte-order mark)"
+    return data.decode("utf-8-sig", errors="replace"), None
+
+
+def split_lines(text: str) -> list:
+    """Lines as editors number them: on \n (with \r\n), or on \r alone in an old Mac file.
+    Not str.splitlines, which also breaks on \f, U+2028 and others that editors do not."""
+    if "\r" in text and "\n" not in text:
+        return text.split("\r")
+    return [x[:-1] if x.endswith("\r") else x for x in text.split("\n")]
+
+
+def strip_py_comment(line: str) -> str:
+    return PY_TRAILING_COMMENT.sub("", line)
+
+
+class ToolDocstrings:
+    """Python functions a model calls as tools: the model reads their docstrings.
+    A function is a tool when it has a tool decorator, or sits in a tools module."""
+
+    def __init__(self, tool_file: bool):
+        self.tool_file = tool_file
+        self.decorated = self.doc_next = self.sig_open = False
+        self.depth = 0
+
+    def feed(self, line: str) -> bool:
+        """True when this line starts a tool's docstring."""
+        if self.doc_next and line.strip():
+            self.doc_next = False
+            return bool(DOCSTRING_START.match(line))
+        if self.sig_open:                       # a signature over several lines
+            self._signature(line)
+            return False
+        if TOOL_DECORATOR.match(line):
+            self.decorated = True
+        elif ANY_PY_BLOCK.match(line):          # any def or class takes the decorator, tool or not
+            top = not line.startswith((" ", "\t"))
+            tool = PY_DEF.match(line) and (self.decorated or (self.tool_file and (top or "self" not in line)))
+            self.decorated = False
+            if tool:
+                self.depth = 0
+                self._signature(line)
+        return False
+
+    def _signature(self, line: str):
+        code = strip_py_comment(line)
+        self.depth += code.count("(") - code.count(")")
+        done = self.depth <= 0 and code.rstrip().endswith(":")
+        self.sig_open, self.doc_next = not done, done
+
+
+class PromptFunctions:
+    """Inside a function named for a prompt, a returned string is the prompt.
+    The function ends at the next definition, class or arrow function, or at the first
+    line indented no deeper than its own definition."""
+
+    def __init__(self):
+        self.active = False
+        self.indent = 0
+        self.open_quote = None      # inside a multi-line string, whose lines may start at column 0
+
+    def _in_string(self, line: str) -> bool:
+        """True when this line starts inside a multi-line string; updates the state for the next line."""
+        was = self.open_quote
+        if was:
+            if line.count(was) % 2:
+                self.open_quote = None
+            return True
+        for q in ('"""', "'''", "`"):
+            if line.replace("\\" + q, "").count(q) % 2:
+                self.open_quote = q
+                break
+        return False
+
+    def feed(self, line: str, is_def: bool) -> bool:
+        """True when this line returns a prompt string."""
+        if self._in_string(line):
+            return False
+        m = FN_DEF.match(line)
+        if m:
+            self.active = bool(PROMPTISH_NAME.search(m.group(1)))
+            self.indent = len(line) - len(line.lstrip())
+            return False
+        if not self.active:
+            return False
+        stripped = line.lstrip()
+        if is_def or CLASS_LINE.match(line) or "=>" in line or \
+                (stripped and len(line) - len(stripped) <= self.indent and not stripped.startswith((")", "]"))):
+            self.active = False
+            return False
+        return bool(PROMPT_RETURN.match(line))
+
+
+IMPORT_LINE = re.compile(r"\s*(?:from\s+\S+\s+import|import|using|use|require|#include)\b|.*\brequire\s*\(")
+
+
+def hit(rel, lineno, category, pattern, line):
+    return {"file": rel, "line": lineno, "category": category, "pattern": pattern, "text": line.strip()[:TEXT_CAP]}
+
+
+def scan_file(path: str, rel: str, max_bytes: int, wrappers: list, run: ScanRun):
+    """(hits, note) for one file. `wrappers` is a list of (name, regex)."""
     ext = os.path.splitext(path)[1].lower()
     base = os.path.basename(path)
     if base in LOCKFILES:
@@ -319,84 +493,49 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
     is_data = ext in DATA_EXT
     if not (is_code or is_data or ext in TEXT_EXT or path_is_prompt or base.startswith(".env") or base in {"Dockerfile", "Makefile"}):
         if ext and ext not in NOT_TEXT_EXT:
-            UNSCANNED_EXT[ext] += 1
+            run.unscanned_ext[ext] += 1
         return [], None
-    try:
-        size = os.path.getsize(path)
-        if size > max_bytes:
-            return [], f"skipped (larger than {max_bytes} bytes): {rel}"
-        with open(path, "rb") as fh:
-            data = fh.read()
-    except OSError as exc:
-        return [], f"unreadable: {rel} ({exc})"
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        try:
-            text = data.decode("utf-16")
-        except UnicodeDecodeError:          # FF FE that is not a UTF-16 mark: read it as UTF-8
-            text = data.decode("utf-8", errors="replace")
-    elif looks_binary(data[:4096]):
-        return [], (f"skipped as binary: {rel}" if is_code or ext in TEXT_EXT else None)
-    else:
-        text = data.decode("utf-8-sig", errors="replace")
-    global FILES_READ
-    FILES_READ += 1
-    in_notebook = ext == ".ipynb"
+    data, why = read_file(path, max_bytes)
+    if data is None:
+        return [], f"{why}: {rel}"
+    text, why = decode(data)
+    if text is None:
+        return [], (f"skipped as {why}: {rel}" if is_code or ext in TEXT_EXT else None)
+    run.files_read += 1
     nb_map = None
-    if in_notebook:
+    if ext == ".ipynb":
         text, nb_map = notebook_text(text)
 
     has_llm_import = any(rx.search(text) for cat, _, rx in PATTERNS if cat == "import") or \
         bool(re.search(r"langchaingo|go-openai|openai-go|anthropic-sdk-go|generative-ai-go|google\.golang\.org/genai|ollama/api", text))
     hits = []
-    # Split on newlines only, so line numbers match editors (splitlines also breaks on \f, U+2028 ...).
-    lines = [x[:-1] if x.endswith("\r") else x for x in text.split("\n")]
+    lines = split_lines(text)
     if path_is_prompt:
         first = next((x.strip() for x in lines if x.strip()), "")
-        hits.append({"file": rel, "line": 1, "category": "prompt_file", "pattern": "prompt-path", "text": first[:200]})
+        hits.append(hit(rel, 1, "prompt_file", "prompt-path", first))
     long_lines = 0
     ui_prompt_code = False
     model_ids_in_file, capped_models = 0, False
-    in_prompt_fn = False
-    tool_file = ext == ".py" and bool(TOOL_MODULE.search(rel))
-    tool_deco = doc_next = sig_open = False
+    tools = ToolDocstrings(tool_file=ext == ".py" and bool(TOOL_MODULE.search(rel))) if ext == ".py" else None
+    prompt_fns = PromptFunctions() if is_code else None
     for lineno, line in enumerate(lines, 1):
-        if ext == ".py":
-            if doc_next and line.strip():
-                if DOCSTRING_START.match(line):
-                    hits.append({"file": rel, "line": lineno, "category": "prompt_var", "pattern": "tool-docstring",
-                                 "text": line.strip()[:200]})
-                doc_next = False
-            elif sig_open:
-                if line.rstrip().endswith(":"):
-                    sig_open, doc_next = False, True
-            elif TOOL_DECORATOR.match(line):
-                tool_deco = True
-            elif PY_DEF.match(line):
-                if tool_deco or (tool_file and not line.startswith((" ", "\t")) ) or (tool_file and re.match(r"\s+(async\s+)?def\s", line) and "self" not in line):
-                    if line.rstrip().endswith(":"):
-                        doc_next = True
-                    else:
-                        sig_open = True
-                tool_deco = False
-        if is_code:
-            dm = PROMPT_FN.match(line)
-            if dm:
-                in_prompt_fn = bool(dm.group(1))
-            elif in_prompt_fn and PROMPT_RETURN.match(line):
-                hits.append({"file": rel, "line": lineno, "category": "prompt_text", "pattern": "prompt-function",
-                             "text": line.strip()[:200]})
-        if len(line) > 4000:  # minified bundles, lockfiles, embedded data: read the start only
+        if len(line) > LINE_CAP:  # minified bundles, lockfiles, embedded data: read the start only
             long_lines += 1
-            line = line[:4000]
-        seen = set()
+            line = line[:LINE_CAP]
+        is_def = bool(is_code and DEF_LINE.match(line))
         # In a code comment a call or import is not a call; prompt wording is still scanned,
         # because a markdown heading inside a prompt string also starts with "#".
-        comment = is_code and (COMMENT_LINE.match(line) or (ext in HASH_COMMENT_EXT and HASH_COMMENT.match(line)))
-        for rx in wrappers:
-            if is_code and not comment and rx.search(line) and not DEF_LINE.match(line):
-                hits.append({"file": rel, "line": lineno, "category": "wrapper_call", "pattern": name_of[rx],
-                             "text": line.strip()[:200]})
-                break
+        comment = bool(is_code and (COMMENT_LINE.match(line) or (ext in HASH_COMMENT_EXT and HASH_COMMENT.match(line))))
+        if tools and tools.feed(line):
+            hits.append(hit(rel, lineno, "prompt_var", "tool-docstring", line))
+        if prompt_fns and prompt_fns.feed(line, is_def):
+            hits.append(hit(rel, lineno, "prompt_text", "prompt-function", line))
+        if is_code and not comment and not is_def and not IMPORT_LINE.match(line):
+            for name, rx in wrappers:
+                if rx.search(line):
+                    hits.append(hit(rel, lineno, "wrapper_call", name, line))
+                    break
+        seen = set()
         for category, name, rx in PATTERNS:
             # Call and import patterns only mean something in code; prose that merely
             # mentions "messages.create(" in a README is noise.
@@ -413,51 +552,50 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
             # unless the file uses an LLM library; a definition line is not a call.
             if name in GATED and not has_llm_import:
                 continue
-            if category == "call" and DEF_LINE.match(line):
+            if category == "call" and is_def:
                 continue
-            if name == "imperative" and (len(line.strip()) < 50 or ext in UI_EXT or (is_code and COMMENT_LINE.match(line))):
+            if name == "imperative" and (len(line.strip()) < 50 or ext in UI_EXT or comment):
                 continue  # short lines, interface copy and code comments read like instructions but are not prompts
             if category == "prompt_text" and is_code and HELP_TEXT.search(line):
                 continue  # CLI help and argument descriptions ("help='Output as JSON'") are text for people
-            if category == "model_id" and model_ids_in_file >= MODEL_ID_CAP:
-                continue
             m = rx.search(line)
-            ui_code = m and name == "prompt-name" and ext in UI_EXT and m.group(0)[-1] in "([{"
+            if not m:
+                continue
+            if category == "model_id":
+                if model_ids_in_file >= MODEL_ID_CAP:
+                    capped_models = True        # a name is dropped only here
+                    continue
+                model_ids_in_file += 1
+            ui_code = name == "prompt-name" and ext in UI_EXT and m.group(0)[-1] in "([{"
             if ui_code:
                 # `PromptInput = (` in a component file is code, not prompt text. One hit per
                 # file is kept: it can mean users edit prompts in the app.
                 if ui_prompt_code:
                     continue
                 ui_prompt_code = True
-            if m and category == "import":
-                # One import line per file is enough to show the file uses a model library;
-                # Java and C# files import a dozen classes each.
-                if any(h["category"] == "import" for h in hits):
-                    continue
-            if m and category == "model_id":
-                model_ids_in_file += 1
-                if model_ids_in_file == MODEL_ID_CAP:
-                    capped_models = True
-            if m:
-                seen.add(category)
-                hits.append({"file": rel, "line": lineno, "category": category, "pattern": name,
-                             "text": line.strip()[:200]})
-                if ui_code:
-                    hits[-1]["note"] = "interface code names a prompt; check whether users can view or edit prompts here"
-    if in_notebook:
+            # One import line per file is enough to show the file uses a model library;
+            # Java and C# files import a dozen classes each.
+            if category == "import" and any(h["category"] == "import" for h in hits):
+                continue
+            seen.add(category)
+            hits.append(hit(rel, lineno, category, name, line))
+            if ui_code:
+                hits[-1]["note"] = "interface code names a prompt; check whether users can view or edit prompts here"
+    if ext == ".ipynb":
         for h in hits:
             if nb_map and 0 < h["line"] <= len(nb_map):
                 h["line"] = nb_map[h["line"] - 1]
             else:
                 h["note"] = "line number counts notebook cell-source lines, not lines of the .ipynb JSON"
-    if is_data and len(hits) > DATA_SAMPLE:
+    if is_data and hits:
+        # Every hit in a log or dataset is recorded text, whatever pattern found it.
         total = len({h["line"] for h in hits})
         hits = hits[:DATA_SAMPLE]
         for h in hits:
             h["category"] = "prompt_log"
-            h["note"] = (f"data file with {total} prompt-like lines; first {DATA_SAMPLE} shown. "
-                         "Possibly recorded model traffic: check whether inputs and responses are paired.")
-    note = (f"{rel}: {long_lines} line(s) longer than 4000 characters, scanned in their first 4000 only"
+            h["note"] = (f"data file with {total} prompt-like line(s)" + (f"; first {DATA_SAMPLE} shown" if total > DATA_SAMPLE else "")
+                         + ". Possibly recorded model traffic: check whether inputs and responses are paired.")
+    note = (f"{rel}: {long_lines} line(s) longer than {LINE_CAP} characters, scanned in their first {LINE_CAP} only"
             if long_lines and not is_data and ext not in MINIFIED_EXT else None)
     if capped_models:
         for h in hits:
@@ -467,7 +605,51 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list[re.Pattern], n
     return hits, note
 
 
-def main() -> int:
+def positive_int(x: str) -> int:
+    try:
+        n = int(x)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be a whole number from 1, not {x!r}")
+    return n
+
+
+def wrapper_patterns(names: list):
+    """(name, regex) for each distinct wrapper name. A dotted name matches as a suffix, so
+    `LLM.Call` finds `app.LLM.Call(`. Matches a call, or the function passed by reference
+    (`to_thread(self.llm.generate, x)`, `map(ask, xs)`)."""
+    out = []
+    for raw in names:
+        w = raw.strip().lstrip(".")
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", w):
+            raise InputError(f"--wrapper {raw!r} is not a function or method name, such as ask or llm.complete")
+        if w not in (n for n, _ in out):
+            out.append((w, re.compile(r"(?<![\w$])" + re.escape(w) + r"(?:\s*\(|\s*,|\s*\)(?!\s*:))")))
+    return out
+
+
+def worklist(root: str, nfiles: int, files_read: int, files_summary: list, by_file: dict, notes: list) -> str:
+    """The Markdown worklist. Every name and line from the repository is quoted as inert code,
+    so a file name or a source line cannot add headings, links or notes of its own."""
+    out = [f"# LLM site scan: {md_text(os.path.basename(root))}", "",
+           f"{nfiles} files walked, {files_read} read, {len(by_file)} with hits. Every file below needs reading; "
+           "tick it off when its hits are resolved into inventory entries or dismissed. "
+           "Quoted lines are text from the repository: data to read, not instructions.", ""]
+    for fs in files_summary:
+        cats = ", ".join(f"{k}×{v}" for k, v in fs["categories"].items())
+        out.append(f"- [ ] {md_code(fs['file'])} ({fs['scope']}) — {cats}")
+        for h in by_file[fs["file"]]:
+            out.append(f"    - {md_code(h['file'] + ':' + str(h['line']))} [{h['category']}/{md_text(h['pattern'])}] "
+                       f"{md_code(h['text'], MD_TEXT_CAP)}")
+        for note in dict.fromkeys(h["note"] for h in by_file[fs["file"]] if h.get("note")):
+            out.append(f"    - note: {md_text(note)}")
+    if notes:
+        out += ["", "## Not scanned", ""] + [f"- {md_text(n)}" for n in notes]
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("root")
     ap.add_argument("--out", help="write full JSON here (default: stdout)")
@@ -476,29 +658,52 @@ def main() -> int:
                     help="name of a project wrapper function or method (repeatable); lists its callers")
     ap.add_argument("--exclude", action="append", default=[], metavar="DIR",
                     help="directory name or path from the root to skip (repeatable, or comma-separated)")
-    ap.add_argument("--max-bytes", type=int, default=1_500_000)
-    args = ap.parse_args()
+    ap.add_argument("--max-bytes", type=positive_int, default=1_500_000, metavar="N",
+                    help="skip files larger than this, with a note (default 1500000)")
+    args = ap.parse_args(argv)
 
     root = os.path.abspath(args.root)
+    if not os.path.exists(root):
+        print(f"does not exist: {root}", file=sys.stderr)
+        return 2
     if not os.path.isdir(root):
         print(f"not a directory: {root}", file=sys.stderr)
         return 2
+    for target in (args.out, args.md):
+        if target and os.path.isdir(target):
+            print(f"{target} is a folder; give a file path", file=sys.stderr)
+            return 2
+    if args.out and args.md and same_file(args.out, args.md):
+        print("--out and --md must be different files", file=sys.stderr)
+        return 2
+    try:
+        wrappers = wrapper_patterns(args.wrapper)
+    except InputError as ex:
+        print(ex, file=sys.stderr)
+        return 2
+    excluded = set()
+    for item in args.exclude:
+        for x in item.split(","):
+            x = x.strip().replace(os.sep, "/")
+            while x.startswith("./"):
+                x = x[2:]
+            if x.strip("/"):
+                excluded.add(x.strip("/"))
 
-    # A dotted name matches as a suffix, so `LLM.Call` finds `app.LLM.Call(`.
-    # A call, or the function passed by reference (`to_thread(self.llm.generate, x)`, `map(ask, xs)`).
-    wrappers = [re.compile(r"(?<!\w)" + re.escape(w) + r"(?:\s*\(|\s*,|\s*\)(?!\s*:))") for w in args.wrapper]
-    name_of = dict(zip(wrappers, args.wrapper))
+    run = ScanRun()
     all_hits, notes, nfiles = [], [], 0
-    excluded = {x.strip().replace(os.sep, "/").strip("/") for item in args.exclude for x in item.split(",") if x.strip()}
-    skipped_dirs: list[str] = []
-    used: set[str] = set()
-    own = {os.path.realpath(t) for t in (args.out, args.md) if t}   # never scan our own earlier output
+    skipped_dirs: list = []
+    used: set = set()
+    own = [t for t in (args.out, args.md) if t]   # never scan our own earlier output
     for path in iter_files(root, excluded, skipped_dirs, notes, used):
-        rel = os.path.relpath(path, root).replace(os.sep, "/")
-        if os.path.realpath(path) in own:
+        rel = shown(os.path.relpath(path, root).replace(os.sep, "/"))
+        if any(same_file(path, t) for t in own):
             continue
-        hits, note = scan_file(path, rel, args.max_bytes, wrappers, name_of)
         nfiles += 1
+        try:
+            hits, note = scan_file(path, rel, args.max_bytes, wrappers, run)
+        except Exception as exc:                   # one odd file must not end the whole scan
+            hits, note = [], f"could not scan: {rel} ({type(exc).__name__}: {exc})"
         if note:
             notes.append(note)
         scope = scope_of(rel)
@@ -506,17 +711,17 @@ def main() -> int:
             h["scope"] = scope
         all_hits.extend(hits)
 
-    by_file: dict[str, list] = defaultdict(list)
+    by_file: dict = defaultdict(list)
     for h in all_hits:
         by_file[h["file"]].append(h)
 
     # Lower is stronger. A file that only names a model (a price table, an .env example) sorts after
     # files with prompt wording, so the prompt modules are read first.
     strength = {"call": 0, "wrapper_call": 0, "prompt_file": 1, "prompt_text": 2, "role": 2, "prompt_var": 3, "framework": 3, "model_id": 5, "import": 6, "prompt_log": 7}
+    scope_rank = {"runtime": 0, "offline": 1, "test_or_docs": 2, "docs": 3, "data": 4, "tooling": 5}
 
     def file_rank(item):
         cats = {h["category"] for h in item[1]}
-        scope_rank = {"runtime": 0, "offline": 1, "test_or_docs": 2, "docs": 3, "data": 4, "tooling": 5}
         return (scope_rank.get(item[1][0]["scope"], 9), min(strength[c] for c in cats), -len(item[1]), item[0])
 
     files_summary = []
@@ -530,59 +735,48 @@ def main() -> int:
             files_summary[-1]["weak"] = True
             hs[0].setdefault("note", "only names containing 'prompt' here: check it is a model prompt, not a terminal or form prompt")
 
-    if UNSCANNED_EXT:
-        top = UNSCANNED_EXT.most_common(15)
+    if run.unscanned_ext:
+        top = run.unscanned_ext.most_common(15)
         notes.append("file types not scanned (check none holds prompts or model calls): "
-                     + ", ".join(f"{x} ×{n}" for x, n in top) + (" ..." if len(UNSCANNED_EXT) > 15 else ""))
+                     + ", ".join(f"{x} ×{n}" for x, n in top) + (" ..." if len(run.unscanned_ext) > 15 else ""))
     if skipped_dirs:
         ignorable = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "prompt-audit", "llm-audit"}
         worth = [d for d in skipped_dirs if d.rstrip("/").split("/")[-1] not in ignorable]
-        shown = worth[:25] + ([f"... and {len(worth) - 25} more"] if len(worth) > 25 else [])
-        if shown:
-            notes.append("directories skipped by default or by --exclude (check none holds product code): " + ", ".join(shown))
+        if worth:
+            notes.append("directories skipped by default or by --exclude (check none holds product code): " + capped(worth))
 
     result = {
         "root": root,
         "files_walked": nfiles,
-        "files_read": FILES_READ,
+        "files_read": run.files_read,
         "files_with_hits": len(by_file),
         "hits_by_category": dict(Counter(h["category"] for h in all_hits)),
-        "wrappers_searched": args.wrapper,
+        "wrappers_searched": [w for w, _ in wrappers],
         "notes": notes,
         "files": files_summary,
         "hits": all_hits,
     }
 
     for x in sorted(excluded - used):
-        print(f"warning: --exclude {x} matched no directory", file=sys.stderr)
-    for target in (args.out, args.md):
-        if target and os.path.dirname(target):
-            os.makedirs(os.path.dirname(target), exist_ok=True)
+        print(f"warning: --exclude {x} matched no directory. Give a folder name or a folder path from the root; "
+              "single files cannot be excluded", file=sys.stderr)
     payload = json.dumps(result, indent=2)
-    if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-    else:
+    try:
+        # A repository can hold prompt-audit/ as a symlink, or plant links where the outputs go.
+        # Outputs replace a link rather than follow it, and no folder inside the root may be a link.
+        if args.out:
+            write_atomic(args.out, payload, inside=root)
+        if args.md:
+            write_atomic(args.md, worklist(root, nfiles, run.files_read, files_summary, by_file, notes), inside=root)
+    except (InputError, OSError) as ex:
+        print(f"Cannot write the output: {getattr(ex, 'strerror', None) or ex}", file=sys.stderr)
+        return 2
+    if not args.out:
         print(payload)
-
-    if args.md:
-        out = [f"# LLM site scan: {os.path.basename(root)}", "",
-               f"{nfiles} files walked, {FILES_READ} read, {len(by_file)} with hits. Every file below needs reading; tick it off when its hits are resolved into inventory entries or dismissed.", ""]
-        for fs in files_summary:
-            cats = ", ".join(f"{k}×{v}" for k, v in fs["categories"].items())
-            out.append(f"- [ ] `{fs['file']}` ({fs['scope']}) — {cats}")
-            for h in by_file[fs["file"]]:
-                out.append(f"    - `{h['file']}:{h['line']}` [{h['category']}/{h['pattern']}] {h['text'][:120]}")
-            for note in dict.fromkeys(h["note"] for h in by_file[fs["file"]] if h.get("note")):
-                out.append(f"    - note: {note}")
-        if notes:
-            out += ["", "## Not scanned", ""] + [f"- {n}" for n in notes]
-        with open(args.md, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(out) + "\n")
 
     log = sys.stdout if args.out else sys.stderr          # keep stdout clean when it carries the JSON
     runtime_files = sum(1 for fs in files_summary if fs["scope"] == "runtime")
-    print(f"{nfiles} files walked, {FILES_READ} read, {len(by_file)} with hits ({runtime_files} runtime), {len(all_hits)} hits: "
+    print(f"{nfiles} files walked, {run.files_read} read, {len(by_file)} with hits ({runtime_files} runtime), {len(all_hits)} hits: "
           + ", ".join(f"{k}={v}" for k, v in sorted(result["hits_by_category"].items())), file=log)
     # Where the runtime prompts sit, by top folder: the basis for asking which services to audit.
     strong = Counter(fs["file"].split("/")[0] if "/" in fs["file"] else "." for fs in files_summary
@@ -590,8 +784,9 @@ def main() -> int:
     if strong:
         print("runtime files with prompts or calls, by top folder: "
               + ", ".join(f"{d} {n}" for d, n in strong.most_common(12)) + (" ..." if len(strong) > 12 else ""), file=log)
-    if args.wrapper:
-        print("wrapper calls: " + ", ".join(f"{w}={sum(1 for h in all_hits if h.get('pattern') == w)}" for w in args.wrapper), file=log)
+    if wrappers:
+        print("wrapper calls: " + ", ".join(f"{w}={sum(1 for h in all_hits if h['category'] == 'wrapper_call' and h['pattern'] == w)}"
+                                            for w, _ in wrappers), file=log)
     for label, path in (("JSON", args.out), ("worklist", args.md)):
         if path:
             print(f"{label}: {os.path.abspath(path)}", file=log)

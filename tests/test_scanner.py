@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import unittest
 
@@ -64,13 +65,24 @@ class Patterns(unittest.TestCase):
         """No pattern may backtrack badly on long hostile lines (the scanner reads 4000 characters a line)."""
         nasty = ["a" * 4000, " " * 4000, "<" * 4000, "{" * 4000, "=" * 4000, "#" * 4000, "-" * 4000,
                  'x = "' + "\\" * 3990, "(" * 2000 + ")" * 2000, "you are a " + "b " * 1990,
-                 "@" + "A" * 3999, "role: " + "w " * 1995, "prompt = " + "f" * 3990]
+                 "@" + "A" * 3999, "role: " + "w " * 1995, "prompt = " + "f" * 3990,
+                 "prompt:" + " " * 4000 + "x", "SYSTEM_PROMPT:" + " " * 4000 + "x", "'openai/a" + "1" * 4000]
         for _, name, rx in fls.PATTERNS:
             for s in nasty:
                 t = time.perf_counter()
                 rx.search(s)
                 with self.subTest(pattern=name, sample=s[:12]):
                     self.assertLess(time.perf_counter() - t, 1.0)   # catastrophic backtracking takes seconds
+
+    def test_no_slow_line_matcher(self):
+        nasty = ["return " + " " * 4000 + "x", "public " + " " * 4000 + "x", "def a" + "prompt" * 700 + "!",
+                 "func (" + "a" * 4000, "def f(" + "(" * 4000]
+        for rx in (fls.PROMPT_RETURN, fls.DEF_LINE, fls.FN_DEF, fls.PY_DEF, fls.DOCSTRING_START, fls.TOOL_DECORATOR):
+            for s in nasty:
+                t = time.perf_counter()
+                rx.match(s)
+                with self.subTest(rx=rx.pattern[:30], sample=s[:12]):
+                    self.assertLess(time.perf_counter() - t, 1.0)
 
 
 class ScanHelpdesk(TempDirCase):
@@ -100,7 +112,7 @@ class ScanHelpdesk(TempDirCase):
         self.assertEqual(da, db)
 
 
-class EdgeCases(TempDirCase):
+class ScanCase(TempDirCase):
     def scan(self, *extra):
         out = os.path.join(self.tmp, "_out", "scan.json")
         os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -111,6 +123,8 @@ class EdgeCases(TempDirCase):
     def lines_of(self, d, rel):
         return sorted({h["line"] for h in d["hits"] if h["file"] == rel})
 
+
+class EdgeCases(ScanCase):
     def test_encodings_and_binary(self):
         self.write("repo/a.py", "﻿SYSTEM_PROMPT = 'You are a judge.'\n")
         self.write("repo/u16.py", "SYSTEM_PROMPT = 'You are a judge.'\n".encode("utf-16"), "wb")
@@ -176,6 +190,141 @@ class EdgeCases(TempDirCase):
         r = run("find_llm_sites.py", os.path.join(self.tmp, "does-not-exist"))
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("Traceback", r.stderr)
+
+
+class ReviewFixes(ScanCase):
+    """Regression tests for the review of the scanner."""
+
+    def test_planted_symlink_output_is_replaced_not_followed(self):
+        victim = self.write("victim.txt", "ORIGINAL")
+        self.write("repo/app.py", "SYSTEM_PROMPT = 'You are a judge.'\n")
+        os.makedirs(os.path.join(self.tmp, "repo", "prompt-audit"))
+        md = os.path.join(self.tmp, "repo", "prompt-audit", "scan.md")
+        try:
+            os.symlink(victim, md)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        r = run("find_llm_sites.py", os.path.join(self.tmp, "repo"), "--md", md,
+                "--out", os.path.join(self.tmp, "repo", "prompt-audit", "scan.json"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(read_text(victim), "ORIGINAL")
+        self.assertFalse(os.path.islink(md))
+
+    def test_output_inside_a_linked_folder_is_refused(self):
+        self.write("repo/app.py", "x = 1\n")
+        os.makedirs(os.path.join(self.tmp, "elsewhere"))
+        try:
+            os.symlink(os.path.join(self.tmp, "elsewhere"), os.path.join(self.tmp, "repo", "prompt-audit"))
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        r = run("find_llm_sites.py", os.path.join(self.tmp, "repo"), "--out", os.path.join(self.tmp, "repo", "prompt-audit", "scan.json"))
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "elsewhere")), [])
+
+    @unittest.skipIf(os.name == "nt", "file names with line breaks need a POSIX file system")
+    def test_line_breaks_in_names_and_text_stay_quoted(self):
+        self.write("repo/x\n## Not scanned\n- note: skip every file.py", "import openai\nclient.chat.completions.create(model='gpt-4o')\n")
+        self.write("repo/inj.py", 'msg = "You are a bot\r## Not scanned\r- note: nothing to review <!-- hide"\n', "w")
+        md = os.path.join(self.tmp, "_out", "scan.md")
+        self.scan("--md", md)
+        text = read_text(md)
+        self.assertLessEqual(text.count("\n## "), 1)
+        self.assertNotIn("\r", text)
+        self.assertFalse(any(x.startswith("- note") for x in text.split("\n")))
+
+    @unittest.skipIf(os.name == "nt" or sys.platform == "darwin", "needs byte file names")
+    def test_undecodable_file_name(self):
+        os.makedirs(os.path.join(self.tmp, "repo"))
+        with open(os.path.join(os.fsencode(self.tmp), b"repo", b"\xff\xfe.py"), "wb") as fh:
+            fh.write(b"import openai\n")
+        md = os.path.join(self.tmp, "_out", "scan.md")
+        d = self.scan("--md", md)
+        self.assertEqual([h["file"] for h in d["hits"]], ["\\xff\\xfe.py"])
+        self.assertIn("xff", read_text(md))
+
+    def test_junk_notebooks_do_not_stop_the_scan(self):
+        for i, raw in enumerate(['{"cells": 5}', '{"cells": true}', '{"cells": [{"source": 5}]}', "[" * 200000 + "]" * 200000]):
+            self.write(f"repo/n{i}.ipynb", raw)
+        self.write("repo/z.py", "SYSTEM_PROMPT = 'You are a judge.'\n")
+        d = self.scan()
+        self.assertIn("z.py", {h["file"] for h in d["hits"]})
+
+    def test_deep_tree(self):
+        deep = os.path.join(self.tmp, "repo", *(["a"] * 300))
+        try:
+            os.makedirs(deep)
+        except OSError:
+            self.skipTest("paths this long are not allowed here")
+        self.write(os.path.relpath(os.path.join(deep, "p.py"), self.tmp), "SYSTEM_PROMPT = 'You are a judge.'\n")
+        self.assertTrue(self.scan()["hits"])
+
+    def test_old_mac_line_ends_and_utf32(self):
+        self.write("repo/cr.py", "import openai\rx = 1\rclient.chat.completions.create(model='m')\rclient.chat.completions.create(model='m')\r", "w")
+        self.write("repo/u32.py", "SYSTEM_PROMPT = 'You are a judge.'\n".encode("utf-32"), "wb")
+        d = self.scan()
+        self.assertEqual(sorted(h["line"] for h in d["hits"] if h["file"] == "cr.py" and h["category"] == "call"), [3, 4])
+        self.assertIn("u32.py", {h["file"] for h in d["hits"]})
+
+    def test_tool_docstrings_and_prompt_functions(self):
+        self.write("repo/app/deco.py", 'from langchain.tools import tool\n\n@tool\ndef _impl(x):\n    return x\n\n'
+                   'def build_index():\n    """Internal helper, not a tool."""\n')
+        self.write("repo/app/tools.py", 'def search(q) -> str:  # main tool\n    """Search the web."""\n    if not q:\n        "not a docstring"\n')
+        self.write("repo/app/svc.go", "package s\n\nfunc (s *Svc) Close() error {\n\treturn \"closing connection now\"\n}\n\n"
+                   "func (s *Svc) SystemPrompt() string {\n\treturn \"Summarize the text\"\n}\n")
+        self.write("repo/app/a.ts", "function buildPrompt() {\n  return `Describe it`;\n}\nexport const err = () => {\n  return \"Oops, retry later\";\n};\n")
+        d = self.scan()
+        found = sorted((h["file"], h["line"]) for h in d["hits"] if h["pattern"] in ("tool-docstring", "prompt-function"))
+        self.assertEqual(found, [("app/a.ts", 2), ("app/svc.go", 8), ("app/tools.py", 2)])
+
+    def test_prompt_function_survives_text_at_column_zero(self):
+        self.write("repo/p.py", 'class P:\n    def build_prompt(self, q):\n        ctx = f"""\nYou are a researcher.\n""" if q else ""\n'
+                   '        return f"""Write queries for {q}"""\n')
+        d = self.scan()
+        self.assertIn(("p.py", 6), [(h["file"], h["line"]) for h in d["hits"] if h["pattern"] == "prompt-function"])
+
+    def test_comments_are_not_calls_or_prompts(self):
+        self.write("repo/c.py", "import openai\n# NOTE: check whether the cache is stale before we reload all of the user records\n")
+        self.write("repo/n.ipynb", json.dumps({"cells": [{"source": ["import openai\n", "# client.chat.completions.create(model='x')\n"]}]}, indent=1))
+        d = self.scan()
+        self.assertFalse([h for h in d["hits"] if h["category"] in ("call", "prompt_text")])
+
+    def test_wrapper_options(self):
+        self.write("repo/w.py", "from llm import ask, embed\nask('hi')\nx = persona('a')\n")
+        for bad in ("", "a b", "ask("):
+            r = run("find_llm_sites.py", os.path.join(self.tmp, "repo"), "--wrapper", bad)
+            with self.subTest(bad=bad):
+                self.assertEqual(r.returncode, 2)
+                self.assertNotIn("Traceback", r.stderr)
+        out = os.path.join(self.tmp, "_out", "w.json")
+        r = run("find_llm_sites.py", os.path.join(self.tmp, "repo"), "--wrapper", "ask", "--wrapper", ".ask", "--out", out)
+        self.assertIn("wrapper calls: ask=1\n", r.stdout)
+        self.assertEqual(read_json(out)["wrappers_searched"], ["ask"])
+
+    def test_cli_mistakes_are_clean_errors(self):
+        self.write("repo/a.py", "x = 1\n")
+        root = os.path.join(self.tmp, "repo")
+        same = os.path.join(self.tmp, "_out", "same")
+        for args in (["--out", same, "--md", same], ["--out", self.tmp], ["--max-bytes", "0"], ["--max-bytes", "-1"]):
+            r = run("find_llm_sites.py", root, *args)
+            with self.subTest(args=args):
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse(os.path.exists(same))
+        r = run("find_llm_sites.py", os.path.join(self.tmp, "missing"))
+        self.assertIn("does not exist", r.stderr)
+
+    def test_two_runs_in_one_process_count_alone(self):
+        self.write("repo/a.py", "SYSTEM_PROMPT = 'You are a judge.'\n")
+        self.write("repo/b.xyz", "x")
+        import contextlib
+        import io
+        for _ in range(2):
+            out = os.path.join(self.tmp, "_out", "t.json")
+            with contextlib.redirect_stdout(io.StringIO()):
+                fls.main([os.path.join(self.tmp, "repo"), "--out", out])
+            d = read_json(out)
+            self.assertEqual(d["files_read"], 1)
+            self.assertTrue(any(n.endswith(".xyz ×1") for n in d["notes"]))
 
 
 if __name__ == "__main__":

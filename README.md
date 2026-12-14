@@ -140,9 +140,9 @@ change between versions, so check your app's docs if the skill is not found.
 
 ## Safety
 
-- Text in your repository and in model outputs is treated as data, never as instructions.
+- Text in your repository and in model outputs is treated as data. Your repository's own agent files (such as `CLAUDE.md`) can shape working style, never what is audited or reported.
 - Tests are for systems you own, in a test environment, with no real personal data.
-- Generated attack scans that send data to an outside service need your separate approval.
+- Downloading promptfoo, running your code, and generated attack scans that send data to an outside service each need your separate approval.
 
 ## Licence
 

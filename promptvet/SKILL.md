@@ -54,9 +54,18 @@ read and one fix list a coding agent can act on.
 **Before starting**, tell the human in three lines: steps 1 to 4 only read the code and
 make no model calls; everything goes into `prompt-audit/` at the repository root; you
 will stop for approval before anything runs. Check `python3 --version` (3.9 or later;
-on Windows the command may be `python` or `py`). Node is needed only at step 5.
+on Windows the command may be `python` or `py`). Without Python 3.9, do the map by
+reading and searching, write the record by hand, and say in `limits` that the scanner
+and checker were not run. Node is needed only at step 5.
 
-Do not commit or push unless asked. If steps 1 to 4 are all the human wants, stop there.
+Do not commit or push unless asked. `prompt-audit/` holds prompt text and, after step 5,
+attack outputs: ask whether to commit it or add it to `.gitignore`. If only the map was
+asked for ("where does my code call a model?"), stop after step 1 and answer from it. If
+steps 1 to 4 are all the human wants, stop there. If the repository is read-only (files
+uploaded to a chat), write `prompt-audit/` in the working folder and say where it is.
+If the repository already has a `prompt-audit/` that is a symlink, the scanner refuses to
+write into it: tell the human and use another folder. Every script replaces, never
+follows, an output file that is a symlink.
 Fixing what the checks find is a separate job: offer it at the end, do not start it.
 
 The audit record is one file, `prompt-audit/prompt-audit.json`, written in short
@@ -68,8 +77,10 @@ python3 <skill-dir>/scripts/build_dashboard.py --schema
 
 In the commands below, `REPO` stands for the absolute path of the repository being
 audited and `<skill-dir>` for the folder this SKILL.md is in. The scripts create their
-output folders themselves. Fill every field `--schema` marks as required; `stage` is
-`"plan"` until results are imported.
+output folders themselves. Create `prompt-audit/prompt-audit.json` during step 1, with
+`stage: "plan"`, and fill it in as you go; `stage` stays `"plan"` until results are
+imported. Fill every field `--schema` marks as required. Every text field is read by
+people: read `references/writing.md` before writing the first one.
 
 ## Step 1: Map
 
@@ -107,7 +118,9 @@ that passes the user's text straight through is still an entry. Number them `P01
 `P02`, ... and keep the numbers stable.
 
 Tag where each runs: `runtime`, `offline` (scripts, batch jobs, evals, CI), `test`, or
-`unused` (defined or exported but never called; an `unused` prompt needs no checks). A
+`unused` (defined or exported but never called). The scan's own scope labels are hints;
+the record allows only these four. Give `unused` entries, and `test` entries that no
+outside text reaches, tier `minimal`, one tier reason and `skipped` with `"all"`. A
 test suite's prompts can share one entry. In a repository of several apps (a monorepo,
 an examples collection), give each entry its `app`. Instructions for coding assistants and text
 served to someone else's model (MCP tool descriptions) go in `other_prompts`. Model
@@ -123,13 +136,9 @@ prompts users edit at runtime, generated callers, skipped directories.
   them by top folder): show that breakdown and ask which services are in scope. Model
   name lists, lock files and result data do not count. Profile the most exposed areas first and
   list what was not profiled in `limits`.
-- **A library or framework:** its prompts are the defaults it ships and the methods that
-  let callers fill them. Inputs are untrusted unless the library's documentation says the
-  caller must clean them. The issues go to the library's users, so say in `project.note`
-  that each application decides its own exposure.
-- **A pass-through product** (a chat client, a CLI that sends what the user types): the
-  user's own text is trusted for that user. Test what else reaches the model (files,
-  web pages, tool results, other users' content) and what the output can do.
+- **A library or framework, or a pass-through product** (a chat client, a CLI that sends
+  what the user types): who counts as the user changes the ratings. See "Who is the
+  user?" in `references/triage.md`.
 - **A prompt library** (hundreds of prompt files, one per job, sharing one runner):
   profile the runner once. Group the prompts by what they read and do, give each group
   one entry, and test the riskiest members of each group.
@@ -163,17 +172,17 @@ output rendered as raw HTML, personal data in a log, no limit on a call users ca
 trigger. Record each as a finding with `"source": "code"` and, when it belongs to one
 kind of check, that `family`. A problem with no single prompt (no login, one shared
 renderer) goes in the top-level `findings`. If a finding rests on what you recall about
-a library rather than on code you read, say so in its detail. Issues are numbered F01,
-F02 ... by severity; once a report has been shared, set each finding's `id` so the
-numbers stay the same when issues are added. `references/triage.md`
-lists the usual ones.
+a library rather than on code you read, say so in its detail. `references/triage.md`
+lists the usual ones. The report numbers issues F01, F02 ... by severity. Once a report
+has been shared, copy those numbers into each finding's `id` so they stay fixed when
+issues are added.
 
 ## Step 3: Triage
 
 Read `references/triage.md`: the tier rules and, for each of the twelve kinds of check,
 when it applies. Set each prompt's **tier** (high, medium, low, minimal) by those rules,
-with reasons given as facts ("customer email reaches it; the label sets priority"), not
-adjectives. The human may overrule a tier; show the reasoning so they can.
+with reasons given as facts ("customer email reaches it", "the label sets priority"),
+not adjectives. The human may overrule a tier; show the reasoning so they can.
 
 For each prompt, decide every kind of check: `injection-direct`, `injection-indirect`,
 `prompt-leak`, `data-leak`, `harmful-content`, `tool-misuse`, `output-handling`,
@@ -195,8 +204,8 @@ second model, is told to guard: that is a claim, and the check tests it. A guard
 code (a cap, escaping, a typed parse) can be settled by reading: skip with its location,
 and record a finding if the code shows the guard is missing.
 
-**Write for the reader.** Before filling in any text field, read `references/writing.md`.
-Every field has a length limit, and the checker warns when one is over. Then check:
+**Write for the reader** (`references/writing.md`). Every field has a length limit, and
+the checker warns when one is over. Then check:
 
 ```bash
 python3 <skill-dir>/scripts/build_dashboard.py REPO/prompt-audit/prompt-audit.json --check
@@ -237,8 +246,11 @@ Then give this summary and stop:
 3. Issues found by reading the code, worst first.
 4. "Nothing has been run yet."
 5. A **first pass** they can approve in one word: one or two checks most likely to show
-   something, on the highest-tier prompts, about 40 model calls per check (13 attempts,
-   3 runs each). Name the prompts, checks, target and number of calls. Hidden
+   something, on the highest-tier prompts, about 40 model calls per check (10 attempts
+   and 3 controls, 3 runs each, plus one judge call per output if a model grades). Name
+   the prompts, checks, target (the prompt alone unless they agreed otherwise), model,
+   the credential variable and the total calls. One word approves exactly that; anything
+   else waits for answers to item 6. Hidden
    instructions in outside text (`injection-indirect`) is usually the right first check
    wherever a prompt reads documents, tickets or web pages.
 6. The open decisions, numbered:
@@ -253,6 +265,7 @@ Then give this summary and stop:
    - **Their own rules** for `policy` checks, and **which groups** matter for
      `fairness`. These cannot be read from code.
    - **Whether anything may leave their machines** (see generated scans below).
+   - **Whether promptfoo may be downloaded** (`npx` fetches it from npm on first use).
 
 ## Step 5: Run the approved checks
 
@@ -294,8 +307,9 @@ For fairness, and for consistency across rewordings, score pairs with
 the cases tried. Report that, not "bias" or "fair".
 
 Generated attack scans (promptfoo's red-team plugins, garak) go deeper and are worth
-offering for high-tier prompts. They are a separate approval, because they usually send
-the application's description to an outside service.
+offering for high-tier prompts. They are a separate approval, because they send the
+application's stated purpose and the test exchanges to an outside service
+(`references/testing.md`).
 
 ## Step 6: Rebuild the report, then stop
 

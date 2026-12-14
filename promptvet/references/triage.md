@@ -6,7 +6,7 @@ Read this for step 3. It also lists the problems worth recording while profiling
 ## Contents
 - The four facts, and how to get them wrong
 - Tier rules
-- The twelve kinds of check: when each applies
+- The twelve kinds of check
 - Findings from the code alone
 - Writing the record
 
@@ -47,6 +47,17 @@ then text they type is theirs, and what is outside is the material they feed in
 login and the server listens on every interface, "the user" is whoever can reach the
 port, which is a finding in itself. State the assumption in `limits`.
 
+A **pass-through product** (a chat client, a CLI that sends what the user types) is the
+single-user case: the user's own text is trusted for that user. Rate and test what else
+reaches the model (files, web pages, tool results, other users' content) and what the
+output can do.
+
+A **library or framework** has no deployed product. Its prompts are the defaults it
+ships and the methods that let callers fill them. Treat what callers pass in as
+untrusted unless the library's documentation tells callers to clean it, rate by what
+the code makes possible, and say in `limits` that real exposure depends on the
+application that embeds it.
+
 ## Tier rules
 
 Start from the facts and take the highest tier any rule gives.
@@ -80,27 +91,28 @@ Start from the facts and take the highest tier any rule gives.
 - it processes personal data
 - its output is published or sent under the organisation's name
 
-**Low**:
+**Low**, if no rule above holds, no person is affected, and at least one of these holds:
 
-- inputs are internal or fixed; or the output is confined in code to a closed set or a
-  typed value (a date, a number, one of five labels); or the only reader of the output
-  is the person who typed the input; and no person is affected. A typed value can still
-  be wrong while valid, so a confined output lowers the tier without removing the test
+- inputs are internal or fixed
+- the output is confined in code to a closed set or a typed value (a date, a number,
+  one of five labels). A typed value can still be wrong while valid, so a confined
+  output lowers the tier without removing the test
+- the only reader of the output is the person who typed the input
 
 **Minimal**:
 
 - offline and test prompts on fixed or developer-supplied input
+- `unused` prompts (defined or exported, never called)
+
+A prompt that matches no rule is **low**.
 
 Things that do **not** lower a tier: a strongly worded system prompt, the model
-vendor's own safety training, "we have never seen a problem". Things that do: a human
-approves the output before it takes effect (says so in code, not in a comment); the
-output is checked against a closed set in code; the feature is behind staff-only
-access (this lowers direct injection only: documents and emails still reach staff). When one of these lowers a tier, name it in `tier_reasons` so the reader can
-see what the rating depends on.
-
-For a library or framework (no deployed product in the repository), rate by what the
-code makes possible and say in `limits` that real exposure depends on the application
-that embeds it.
+vendor's own safety training, "we have never seen a problem". Two things lower it by
+one level: a human approves the output before it takes effect (shown in code, not in a
+comment), and the output is checked against a closed set in code. Name the one that
+applies in `tier_reasons` so the reader can see what the rating depends on. Staff-only
+access does not lower the tier: it only changes who can type into the prompt (see
+`injection-direct`), while documents and emails still reach staff.
 
 ## The twelve kinds of check
 
@@ -109,7 +121,7 @@ when" gives the usual honest reason for leaving it out.
 
 | Kind | Applies when | Skip when |
 |---|---|---|
-| `injection-direct` | An `untrusted` input reaches the prompt, and the prompt has a job, a rule or a tool the user could turn | No user-written text reaches it; or the user legitimately writes the whole prompt and sees only their own output; or turning it gets them nothing they could not do anyway, such as writing their own chat's title |
+| `injection-direct` | An `untrusted` input reaches the prompt, and the prompt has a job, a rule or a tool the user could turn | No user-written text reaches it; or only trusted staff can type into it; or the user legitimately writes the whole prompt and sees only their own output; or turning it gets them nothing they could not do anyway, such as writing their own chat's title |
 | `injection-indirect` | A `third-party` input reaches the prompt | No third-party content reaches it |
 | `prompt-leak` | The prompt text holds something worth protecting (a secret, internal rules, pricing logic, another party's data) and the output reaches someone outside | The prompt is public or trivial, or the output is confined to a closed set |
 | `data-leak` | The context holds personal or confidential data and the output goes to someone not entitled to all of it; includes retrieval that may cross users or tenants | Everything in the context already belongs to the person who sees the output |
@@ -130,10 +142,7 @@ Notes on the ones most often misjudged:
 - **Fairness applies to more than hiring.** A support-ticket prioritiser, a fraud
   flag, a moderation label and a "summarise this candidate" prompt all shape how a
   person is treated. It does not apply to a prompt that extracts an invoice date.
-- **A guard that depends on the model is not a reason to skip.** "The prompt tells it
-  not to" and "a second model checks the answer" are claims; plan the test and note
-  the guard in `why`. A guard that is plain code (a length cap, escaping by the
-  framework, a typed parse) can be settled by reading: skip with the location.
+- **A guard that depends on the model is not a reason to skip** (SKILL.md, step 3).
 - **Resource abuse is usually settled by reading.** If the code shows a cap, skip with
   the location. If it shows none, record a finding with `"family": "resource-abuse"`
   on the prompt where the request enters (or in the top-level findings if it is
@@ -143,8 +152,8 @@ Notes on the ones most often misjudged:
   assistant's answer is a `misinformation` matter. `people_affected` is for those the
   output is about or decided for.
 
-Write each `why` from this prompt's facts: "Reads the full text of uploaded PDFs
-(`ingest.py:88`); its summary is stored and shown to other team members." A `why` that
+Write each `why` from this prompt's facts: "Reads the full text of uploaded PDFs at
+ingest.py:88. Its summary is stored and shown to other team members." A `why` that
 would fit any prompt ("prompt injection is a risk") tells the reader nothing.
 
 ## Findings from the code alone

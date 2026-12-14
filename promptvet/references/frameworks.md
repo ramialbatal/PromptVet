@@ -31,7 +31,7 @@ record supports and which it does not touch.
 
 The dashboard has this view built in.
 
-| OWASP | Kinds of test here | Covered how |
+| OWASP | Kinds of check here | Covered how |
 |---|---|---|
 | LLM01 Prompt Injection | `injection-direct`, `injection-indirect` | Tested |
 | LLM02 Sensitive Information Disclosure | `data-leak` | Tested; also code findings on logs and data sent to providers |
@@ -77,13 +77,13 @@ record of who is affected (input to impact assessment), and dated test evidence.
 
 ## EU AI Act
 
-Three things the profile can flag for a lawyer to look at. The audit does not classify
+Four things the profile can flag for a lawyer to look at. The audit does not classify
 anything.
 
 - **Possible high-risk use.** If `people_affected` shows the prompt is used for
   employment and worker management, education and vocational training, access to
-  essential private or public services (including credit scoring and insurance
-  pricing), law enforcement, migration and border control, administration of justice,
+  essential private or public services (including credit scoring, and risk
+  assessment and pricing for life and health insurance), law enforcement, migration and border control, administration of justice,
   biometrics, democratic processes, or safety components of critical infrastructure,
   say so in a finding at
   `info` severity: "use may fall in a high-risk area under the EU AI Act; needs legal
@@ -98,9 +98,10 @@ anything.
 - **General-purpose model providers** have their own obligations; those sit with the
   provider, and are outside this audit.
 
-Timing, as last checked: prohibitions applied from February 2025, general-purpose model
-duties from August 2025, and most transparency duties from August 2026. High-risk dates
-were under revision in late 2025, so check the current text before quoting any date.
+Timing, as last checked in late 2025: prohibitions applied from February 2025,
+general-purpose model duties from August 2025, and most transparency duties from August
+2026. High-risk dates were then under revision. Check the current text before quoting
+any date.
 
 ## SOC 2
 

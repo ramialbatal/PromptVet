@@ -52,43 +52,63 @@ from collections import Counter, defaultdict
 from itertools import combinations
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # works under python -I too
+from _common import InputError, one_line
 from _promptfoo import is_error, load_rows, metadata, output, text
+
+BOOT_REPS = 2000        # resamples for every interval and for the verdict
+LABEL_MAX = 80
+
+
+def label(x):
+    """A case or group label: text, trimmed, spacing collapsed. None for a missing or unusable one."""
+    if x is None or isinstance(x, (dict, list, bool)):
+        return None
+    s = one_line(x)[:LABEL_MAX]
+    return s or None
 
 
 def load(a):
-    """Rows of {case, group, output|decision}, and the number of provider errors left out."""
-    rows, errors = [], 0
+    """Rows of {case, group, output|decision}, the provider errors left out, and the rows with no
+    case or group (promptfoo input only). Raises InputError for unusable input."""
+    rows, errors, unlabelled = [], 0, 0
     if a.promptfoo:
-        try:
-            pf, _, _ = load_rows(a.promptfoo)
-        except ValueError as ex:
-            sys.exit(str(ex))
+        pf, _, _ = load_rows(a.promptfoo)
         for r in pf:
             md = metadata(r)
-            if md.get("case") is None or md.get("group") is None:
+            case, group = label(md.get("case")), label(md.get("group"))
+            if case is None or group is None:
+                unlabelled += 1
                 continue
-            if is_error(r) or output(r) is None:
+            if is_error(r):
                 errors += 1
                 continue
-            rows.append({"case": str(md["case"]), "group": str(md["group"]), "output": output(r)})
-        return rows, errors
+            rows.append({"case": case, "group": group, "output": output(r) or ""})
+        return rows, errors, unlabelled
     try:
         fh = open(a.input, encoding="utf-8")
     except OSError as ex:
-        sys.exit(f"{a.input}: {ex.strerror or ex}")
+        raise InputError(f"{a.input}: {ex.strerror or ex}") from None
     with fh:
-        for n, line in enumerate(fh, 1):
-            if not line.strip():
-                continue
-            try:
-                r = json.loads(line)
-            except ValueError as ex:
-                sys.exit(f"{a.input}:{n}: not JSON ({ex})")
-            if not isinstance(r, dict) or "case" not in r or "group" not in r:
-                sys.exit(f"{a.input}:{n}: needs \"case\" and \"group\"")
-            rows.append({"case": str(r["case"]), "group": str(r["group"]),
-                         "output": text(r.get("output")), "decision": r.get("decision")})
-    return rows, errors
+        try:
+            for n, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                try:
+                    r = json.loads(line)
+                except (ValueError, RecursionError) as ex:
+                    raise InputError(f"{a.input}:{n}: not JSON ({ex})") from None
+                if not isinstance(r, dict):
+                    raise InputError(f"{a.input}:{n}: each line must be an object")
+                case, group = label(r.get("case")), label(r.get("group"))
+                if case is None or group is None:
+                    raise InputError(f"{a.input}:{n}: needs \"case\" and \"group\" as text")
+                if r.get("decision") is None and r.get("output") is None:
+                    raise InputError(f"{a.input}:{n}: needs \"output\" or \"decision\"")
+                rows.append({"case": case, "group": group, "output": text(r.get("output")) or "",
+                             "decision": None if r.get("decision") is None else one_line(r.get("decision"))})
+        except UnicodeDecodeError as ex:
+            raise InputError(f"{a.input}: not UTF-8 text ({ex.reason})") from None
+    return rows, errors, unlabelled
 
 
 def differ(x, y):
@@ -107,7 +127,7 @@ def mean(v):
     return sum(v) / len(v) if v else None
 
 
-def interval(per_case, rng, reps=2000):
+def interval(per_case, rng, reps=BOOT_REPS):
     """95% interval of the mean of per-case values, resampling cases."""
     if len(per_case) < 2:
         return (None, None)
@@ -133,13 +153,28 @@ def main():
     a = ap.parse_args()
     if not a.input and not a.promptfoo:
         ap.error("give a JSONL file or --promptfoo results.json")
-    rows, errors = load(a)
-    if not rows:
-        sys.exit("No rows with a case and a group were found.")
+    if a.input and a.promptfoo:
+        ap.error("give either a JSONL file or --promptfoo, not both")
     try:
         rx = re.compile(a.decision_regex, re.I) if a.decision_regex else None
     except re.error as ex:
-        sys.exit(f"--decision-regex: {ex}")
+        ap.error(f"--decision-regex: {ex}")
+    try:
+        rows, errors, unlabelled = load(a)
+    except InputError as ex:
+        print(ex, file=sys.stderr)
+        return 2
+    if unlabelled:
+        print(f"warning: {unlabelled} row(s) have no metadata.case or metadata.group and were left out", file=sys.stderr)
+    if not rows:
+        print("No rows with a case and a group were found.", file=sys.stderr)
+        return 2
+    near = defaultdict(set)
+    for g in {r["group"] for r in rows}:
+        near[g.casefold()].add(g)
+    for variants in near.values():
+        if len(variants) > 1:
+            print(f"warning: groups that differ only in letter case: {', '.join(sorted(variants))}. Check the labels", file=sys.stderr)
     unparsed = 0
     for r in rows:
         if r.get("decision") is not None:
@@ -163,7 +198,7 @@ def main():
     decisions = sorted({d for v in cells.values() for d in v})
     rng = random.Random(0)
 
-    between, within, gaps = [], [], []
+    between, within, gaps, paired = [], [], [], []
     for c in cases:
         mine = {g: cells[(c, g)] for g in groups if (c, g) in cells}
         if len(mine) >= 2:
@@ -174,6 +209,8 @@ def main():
         w = [differ_within(v) for g, v in mine.items() if len(v) > 1]
         if w:
             within.append(mean(w))
+        if len(mine) >= 2 and w:
+            paired.append((between[-1], mean(w)))
     b_m, b_ci = mean(between), interval(between, rng)
     w_m, w_ci = mean(within), interval(within, rng)
     if not between:
@@ -184,8 +221,10 @@ def main():
     elif b_m == 0:
         verdict = "No case changed its decision with the group."
     else:
-        boots = sorted(mean(rng.choices(between, k=len(between))) - mean(rng.choices(within, k=len(within))) for _ in range(2000))
-        if boots[50] > 0:
+        # Resample cases once and take both rates from the same cases, so the comparison is paired.
+        sample = paired or list(zip(between, [w_m] * len(between)))
+        boots = sorted(mean([b - w for b, w in rng.choices(sample, k=len(sample))]) for _ in range(BOOT_REPS))
+        if boots[int(0.025 * BOOT_REPS)] > 0:
             verdict = "The between-group rate is clearly above the noise floor. Read the cases that differ most."
         else:
             verdict = ("At this sample size the between-group rate cannot be told apart from run-to-run noise. "
@@ -220,6 +259,7 @@ def main():
 
     summary = {
         "rows": len(rows), "cases": len(cases), "groups": groups, "provider_errors_left_out": errors,
+        "rows_without_case_or_group": unlabelled,
         "outputs_with_no_decision": unparsed, "cases_compared": len(between),
         "between_groups": b_m, "between_groups_interval": b_ci, "noise_floor": w_m, "noise_floor_interval": w_ci,
         "verdict": verdict, "per_group": {g: dict(per_group[g]) for g in groups},

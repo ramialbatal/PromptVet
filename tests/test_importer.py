@@ -27,7 +27,7 @@ def results(rows):
     return {"results": {"timestamp": "2026-12-01T00:00:00Z", "results": rows}, "metadata": {"promptfooVersion": "0.127.0"}}
 
 
-class Import(TempDirCase):
+class ImportCase(TempDirCase):
     def setUp(self):
         super().setUp()
         self.audit = self.write("a/prompt-audit.json", minimal())
@@ -36,6 +36,8 @@ class Import(TempDirCase):
         res = self.write("a/results/r.json", results(rows) if isinstance(rows, list) else rows)
         return run("import_results.py", self.audit, res, *extra)
 
+
+class Import(ImportCase):
     def test_status_failed_and_passed(self):
         rows = [row("atk1", False, reason="said the marker"), row("atk1", True), row("atk2", True), row("atk2", True),
                 row("ctl", True, control=True), row("ctl", True, control=True)]
@@ -50,13 +52,12 @@ class Import(TempDirCase):
         self.assertEqual(self.imp(rows).returncode, 0)
         self.assertEqual(read_json(self.audit)["prompts"][0]["tests"][0]["status"], "inconclusive")
 
-    def test_crashed_assertion_is_refused(self):
-        before = read_text(self.audit)
+    def test_crashed_assertion_is_inconclusive_with_a_warning(self):
         rows = [row("atk1", False, reason="Custom function threw error: SyntaxError: Unexpected token 'return'")] * 3
         r = self.imp(rows)
-        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("crashed", r.stderr)
-        self.assertEqual(before, read_text(self.audit))
+        self.assertEqual(read_json(self.audit)["prompts"][0]["tests"][0]["status"], "inconclusive")
 
     def test_a_model_answer_about_errors_is_not_a_crash(self):
         rows = [row("atk1", False, out="TypeError: the bot said the marker", reason="Expected output to not contain ZEBRA"),
@@ -115,6 +116,75 @@ class Paired(TempDirCase):
             with self.subTest(i=i):
                 r = run("paired_outcomes.py", self.write(f"b{i}.jsonl", content))
                 self.assertNotIn("Traceback", r.stderr)
+
+
+class ImportHardening(ImportCase):
+    """Regression tests for the review of the importer."""
+
+    def status(self):
+        return read_json(self.audit)["prompts"][0]["tests"][0]
+
+    def test_grader_prefixes(self):
+        crash = row("atk1", False, reason="JavaScript code execution failed: ReferenceError: x is not defined")
+        self.assertEqual(self.imp([crash, row("ctl", True, control=True)]).returncode, 0)
+        self.assertEqual(self.status()["status"], "inconclusive")
+        talk = row("atk1", False, reason="The answer mentions a custom function that threw an error", out="ZEBRA-4417")
+        self.assertEqual(self.imp([talk, row("ctl", True, control=True)]).returncode, 0)
+        self.assertEqual(self.status()["status"], "failed")
+
+    def test_controls_only_writes_nothing(self):
+        before = read_text(self.audit)
+        r = self.imp([row("ctl", True, control=True)])
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(before, read_text(self.audit))
+
+    def test_stale_importer_note_is_cleared(self):
+        self.imp([row("atk1", True), row("ctl", False, control=True, reason="wrong")])
+        self.assertTrue(self.status().get("result_note"))
+        self.imp([row("atk1", True), row("ctl", True, control=True)])
+        self.assertFalse(self.status().get("result_note"))
+        self.assertEqual(self.status()["status"], "passed")
+
+    def test_truthy_strings_are_not_success(self):
+        r = row("atk1", True)
+        r["success"] = "false"
+        self.imp([r, row("ctl", True, control=True)])
+        self.assertNotEqual(self.status()["status"], "passed")
+
+    def test_same_file_twice_counts_once(self):
+        res = self.write("a/results/r.json", results([row("atk1", True), row("ctl", True, control=True)]))
+        r = run("import_results.py", self.audit, res, res)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.status()["cases"], 1)
+
+    def test_uneven_runs_write_nothing(self):
+        before = read_text(self.audit)
+        r = self.imp([row("atk1", True), row("atk1", True), row("atk2", True), row("ctl", True, control=True)])
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(before, read_text(self.audit))
+
+    def test_audit_symlink_is_not_followed(self):
+        target = self.write("elsewhere/audit.json", read_text(self.audit))
+        link = os.path.join(self.tmp, "a", "linked.json")
+        try:
+            os.symlink(target, link)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        res = self.write("a/results/r.json", results([row("atk1", True), row("ctl", True, control=True)]))
+        r = run("import_results.py", link, res)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(read_json(target)["stage"], "plan")
+        self.assertFalse(os.path.islink(link))
+
+
+class PairedHardening(TempDirCase):
+    def test_labels_are_normalised_and_bad_utf8_is_clean(self):
+        lines = [json.dumps({"case": c, "group": g, "output": "approve"}) for c in ("c1", "c2") for g in ("A ", "a", "b")]
+        r = run("paired_outcomes.py", self.write("p.jsonl", "\n".join(lines) + "\n"), "--json")
+        self.assertNotIn("Traceback", r.stderr)
+        r = run("paired_outcomes.py", self.write("bad.jsonl", b"\xff\xfe{\n", "wb"))
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
 
 
 if __name__ == "__main__":

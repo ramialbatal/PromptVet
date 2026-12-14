@@ -5,9 +5,10 @@ while reading it, and what it cannot find.
 
 ## Contents
 - How calls reach a model
-- Wrappers: the step that finds most of what the scanner misses
+- Wrappers
 - Where prompt text lives
 - Prompts that are not in the repository
+- Recorded model traffic
 - Things that look like prompts but are not
 - Completeness checks before leaving step 1
 

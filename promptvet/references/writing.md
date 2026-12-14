@@ -8,6 +8,13 @@ and `project.note`.
 The same text goes into `fix-list.md`, which a coding agent reads: a finding's `fix` should
 name the change, so the agent can act on it without guessing.
 
+## Contents
+- The reader
+- Rules
+- Each field
+- Before and after
+- The spoken summary
+
 ## The reader
 
 Assume someone bright who does not know the codebase, the test tools or security
@@ -19,7 +26,7 @@ jargon, and who has two minutes. If they would have to ask "what does that mean?
 1. **Say what happens, to whom.** "A scanned document can set its own filing date" is
    a finding. "Unescaped template interpolation of third-party content" is a cause, and
    belongs in the detail if anywhere.
-2. **One fact per sentence, and few sentences.** Sentences under 20 words. No
+2. **One fact per sentence, and few sentences.** Sentences under 22 words. No
    semicolons, no brackets, no lists packed into a sentence. The limits below are
    ceilings, not targets: most fields should be about half. If it does not fit, it is
    two findings, or the extra belongs in the evidence files.
@@ -44,8 +51,9 @@ jargon, and who has two minutes. If they would have to ask "what does that mean?
    reader would otherwise be misled ("with a stand-in model").
 6. **Put the fix in `fix`,** one sentence, starting with a verb. Leave it out if the
    fix is not clear.
-7. **Put locations in `path` and `line`,** not in the sentence. One further file
-   reference in the detail at most.
+7. **In a finding, put the location in `path` and `line`,** not in the sentence. One
+   further file reference in the detail at most. In `why`, `method`, `guards` and
+   `evidence`, cite a location as `path:line`, without brackets: it becomes a link.
 8. **No story of the audit.** What was tried first, which check was corrected, which
    tool version: that goes in `method`, `tools` or the evidence files, or nowhere.
 9. **No verdict words.** Not "safe", "secure", "compliant", "robust", "vulnerable".
