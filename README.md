@@ -96,8 +96,7 @@ uses, and you connect it with your own key. OpenAI, Anthropic, Azure, Gemini, Be
 a local Ollama, or any OpenAI-compatible URL all work. Most weaknesses found are common to AI apps, not specific to these projects, so results
 are shown as totals rather than per project.
 
-Anything that looks like an unreported security bug is left out of published reports
-until the maintainers have seen it.
+Anything that looks like an unreported security bug is left out of published reports.
 
 ## What it is not
 
