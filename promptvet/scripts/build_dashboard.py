@@ -101,6 +101,7 @@ prompt-audit.json
     "repo_url": "https://github.com/org/repo",
     "audited_by": "who or what ran the audit",
     "target_model": "model the tests were run against",
+    "target_model_stand_in": true,           optional: true when that is not the model the product uses
     "note": "anything a reader should know first"
   },
   "stage": "plan" | "tested",                required; "tested" once any check has a result, "plan" before
@@ -498,6 +499,11 @@ def validate(d):
         warns.append("limits is empty; every audit has something it did not cover")
     if any_run and not str(proj.get("target_model") or "").strip():
         warns.append("project.target_model is empty; name the model the checks ran on")
+    si = proj.get("target_model_stand_in")
+    if si is not None and not isinstance(si, bool):
+        errs.append("project.target_model_stand_in must be true or false")
+    elif si and not str(proj.get("target_model") or "").strip():
+        errs.append("project.target_model_stand_in is true, so project.target_model must name the stand-in")
     every = as_list(d.get("findings")) + [f for p in as_list(d.get("prompts")) if isinstance(p, dict) for f in as_list(p.get("findings"))]
     fids = [str(f.get("id")) for f in every if isinstance(f, dict) and f.get("id")]
     for x in sorted({x for x in fids if fids.count(x) > 1}):
@@ -616,6 +622,15 @@ def totals(d):
         "planned_calls": sum(as_int(t.get("planned_calls")) or 0 for t in tests if t["status"] in ("planned", "blocked")),
         "calls_unknown": any(not as_int(t.get("planned_calls")) for t in tests if t["status"] in ("planned", "blocked")),
     }
+
+
+def stand_in_line(d):
+    """The warning shown when checks ran on another model than the product's, or ""."""
+    proj = d["project"]
+    if not (proj.get("target_model_stand_in") is True and d["stage"] == "tested"):
+        return ""
+    return (f"Checks ran on {one_line(proj['target_model'])}, not on the model the product uses. "
+            "Results on the production model may differ.")
 
 
 def calls_phrase(T):
@@ -1007,6 +1022,8 @@ def render(d, fixes_href=None):
                 + (f' {T["blocked"]} could not be run.' if T["blocked"] else ""))
     a(f'<div class="verdict {cls}"><p class="say">{e(say)}</p><p class="then">{e(then)}</p>'
       + '</div>')
+    if stand_in_line(d):
+        a(f'<div class="note"><b>Stand-in model.</b> {e(stand_in_line(d))}</div>')
     a('<div class="stats">')
     a(f'<div class="stat"><b>{len(FL)}</b><span>{"issue" if len(FL) == 1 else "issues"} to look at</span><div class="sevrow">'
       + "".join(f'<a class="sevlink" href="#sev-{s}">{sev_pill(s, sev_n[s])}</a>' for s in SEVERITIES if sev_n[s]) + '</div></div>')
@@ -1238,7 +1255,8 @@ def render(d, fixes_href=None):
     if proj.get("audited_by"):
         a(f'<dt>Audited by</dt><dd>{e(proj["audited_by"])}</dd>')
     if proj.get("target_model"):
-        a(f'<dt>Model tested</dt><dd>{e(proj["target_model"])}</dd>')
+        a(f'<dt>Model tested</dt><dd>{e(proj["target_model"])}'
+          + (" · a stand-in, not the model the product uses" if proj.get("target_model_stand_in") else "") + '</dd>')
     a(f'<dt>Stage</dt><dd>{"Checks run" if tested else "Plan only, nothing run yet"}</dd>')
     a(f'<dt>Scope</dt><dd>{pl(T["prompts"], "prompt")} · {pl(T["tests"], "check")} planned · {T["run"]} run'
       + (f' · {pl(T["cases"], "attempt")}' if T["run"] else "")
@@ -1292,6 +1310,7 @@ def render_fixes(d):
          f"Made by PromptVet from `prompt-audit.json` (audited {md_text(proj['audited_on'])}"
          + (f", code version {md_code(str(proj['commit'])[:10])}" if proj.get("commit") else "") + ").",
          "Give this file to your coding agent and ask it to work through the list.", "",
+         *(["**Stand-in model.** " + md_text(stand_in_line(d)) + " Re-run the checks on that model to confirm.", ""] if stand_in_line(d) else []),
          "## Instructions for the coding agent", "",
          "1. Work in order, most severe first. One issue at a time, each its own small change.",
          "2. Read the code at each location before changing it. Keep what the prompt is for working.",
@@ -1361,6 +1380,8 @@ def render_md(d):
     L = [f"# PromptVet: {md_text(proj['name'])}", ""]
     L.append(f"Audited {md_text(nice_date(proj['audited_on']))}" + (f", code version {md_code(str(proj['commit'])[:10])}" if proj.get("commit") else "")
              + (". Checks have been run." if is_tested(d, T) else ". This is the plan. Nothing has been run yet."))
+    if stand_in_line(d):
+        L += ["", "**Stand-in model.** " + md_text(stand_in_line(d))]
     n_code = sum(1 for _, _, f in FL if f.get("source") != "test")
     serious = sum(1 for _, _, f in FL if f["severity"] in ("critical", "high"))
     L += ["", f"- {pl(T['prompts'], 'prompt')} found: " + ", ".join(f"{bt[t]} {t}" for t in TIERS if bt[t])

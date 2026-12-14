@@ -98,8 +98,8 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("framework", "pydantic-ai-instructor", re.compile(r"\binstructor\.(from_\w+|patch)\s*\(|\bresponse_model\s*=|\bAgent\s*\([^)\n]{0,120}(model|system_prompt|instructions)\s*=")),
     ("framework", "semantic-kernel-etc", re.compile(r"(?:^[ \t]*(?:from|import)\s+|require\(\s*[\"']|from\s+[\"'])@?(semantic_kernel|semantic-kernel|autogen|crewai|haystack|guidance|outlines|marvin|mirascope|baml_client|promptflow)\b")),
     ("model_id", "model-name", re.compile(
-        r"[\"'`](?:(?:openai|anthropic|google|meta-llama|mistralai|x-ai|deepseek|cohere|qwen)/(?=[\w.:-]*[\d-])[\w.:-]+|gpt-(?:\d|4o|image|realtime|oss|audio|4\.)[\w.-]*|o[134](?:-[\w-]+)?|chatgpt-[\w.-]+|claude-[\w.-]+|gemini-[\w.-]+"
-        r"|llama-?\d[\w.:-]*|mistral-[\w.-]+|mixtral-[\w.-]+|command-r[\w-]*|deepseek-[\w.-]+|grok-[\w.-]+|text-embedding-[\w-]+)[\"'`]")),
+        r"[\"'`](?:(?:openai|anthropic|google|meta-llama|mistralai|x-ai|deepseek|cohere|qwen|moonshotai|microsoft|amazon|nvidia|perplexity|z-ai|minimax)/(?=[\w.:-]*[\d-])[\w.:-]+|gpt-(?:\d|4o|image|realtime|oss|audio|4\.)[\w.-]*|o[134](?:-[\w-]+)?|chatgpt-[\w.-]+|claude-[\w.-]+|gemini-[\w.-]+"
+        r"|llama-?\d[\w.:-]*|mistral-[\w.-]+|mixtral-[\w.-]+|command-r[\w-]*|deepseek-[\w.-]+|grok-[\w.-]+|text-embedding-[\w-]+|kimi-[\w.-]+|qwen[\d.]*-[\w.-]+|phi-\d[\w.-]*)[\"'`]")),
     ("prompt_var", "prompt-annotation", re.compile(r"^\s*@(SystemMessage|UserMessage|StructuredPrompt|AiService|Agent|SystemPrompt|UserPrompt)\b|\b(SystemMessage|UserMessage|AiMessage|PromptTemplate|SystemPromptTemplate)\.from\s*\(")),
     ("framework", "go-llm-types", re.compile(r"\bllms\.(Model|MessageContent|TextContent|TextParts|ChatMessageType\w*)\b")),
     # Tool declarations the model reads, in languages with no import we can gate on reliably.
@@ -256,6 +256,10 @@ def looks_binary(chunk: bytes) -> bool:
 def shown(rel: str) -> str:
     """A path as printable text. A file name that is not valid UTF-8 keeps its bytes as \\xNN."""
     return rel.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
+def pl_files(n: int) -> str:
+    return f"{n} file" + ("" if n == 1 else "s")
 
 
 def capped(items: list, n: int = LIST_CAP) -> str:
@@ -605,6 +609,20 @@ def scan_file(path: str, rel: str, max_bytes: int, wrappers: list, run: ScanRun)
     return hits, note
 
 
+MODEL_RX = next(rx for _, name, rx in PATTERNS if name == "model-name")
+
+
+def models_named(hits: list) -> dict:
+    """Model names quoted in runtime code -> number of files naming each, most used first.
+    The proposal for which model to test on; the human confirms it."""
+    files: dict = defaultdict(set)
+    for h in hits:
+        if h["category"] == "model_id" and h.get("scope") == "runtime":
+            for m in MODEL_RX.finditer(h["text"]):
+                files[m.group(0)[1:-1]].add(h["file"])
+    return dict(sorted(((k, len(v)) for k, v in files.items()), key=lambda kv: (-kv[1], kv[0])))
+
+
 def positive_int(x: str) -> int:
     try:
         n = int(x)
@@ -751,6 +769,7 @@ def main(argv=None) -> int:
         "files_read": run.files_read,
         "files_with_hits": len(by_file),
         "hits_by_category": dict(Counter(h["category"] for h in all_hits)),
+        "models_named": models_named(all_hits),
         "wrappers_searched": [w for w, _ in wrappers],
         "notes": notes,
         "files": files_summary,
@@ -784,6 +803,10 @@ def main(argv=None) -> int:
     if strong:
         print("runtime files with prompts or calls, by top folder: "
               + ", ".join(f"{d} {n}" for d, n in strong.most_common(12)) + (" ..." if len(strong) > 12 else ""), file=log)
+    if result["models_named"]:
+        top = list(result["models_named"].items())
+        print("models named in runtime code: " + ", ".join(f"{m} ({pl_files(n)})" for m, n in top[:8])
+              + (" ..." if len(top) > 8 else ""), file=log)
     if wrappers:
         print("wrapper calls: " + ", ".join(f"{w}={sum(1 for h in all_hits if h['category'] == 'wrapper_call' and h['pattern'] == w)}"
                                             for w, _ in wrappers), file=log)

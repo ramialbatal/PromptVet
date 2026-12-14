@@ -32,12 +32,14 @@ def minimal(**over):
     return d
 
 
-class Build(TempDirCase):
+class BuildCase(TempDirCase):
     def build(self, record, *extra):
         path = self.write("a/prompt-audit.json", record)
         r = run("build_dashboard.py", path, "--md", os.path.join(self.tmp, "a", "summary.md"), *extra)
         return r, os.path.join(self.tmp, "a")
 
+
+class Build(BuildCase):
     def test_real_record_builds_and_checks(self):
         rec = read_json(HELPDESK_AUDIT)
         r, out = self.build(rec)
@@ -144,11 +146,29 @@ class Build(TempDirCase):
         self.assertNotEqual(run("build_dashboard.py", path, "--check").returncode, 0)
 
 
-class Hardening(TempDirCase):
+class Hardening(BuildCase):
     """Regression tests for the review of the report builder."""
 
     def check(self, rec):
         return run("build_dashboard.py", self.write("h/prompt-audit.json", rec), "--check")
+
+    def test_stand_in_model_is_shown(self):
+        rec = read_json(HELPDESK_AUDIT)
+        rec["project"].update(target_model="Claude Haiku", target_model_stand_in=True)
+        r, out = self.build(rec)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for f in ("dashboard.html", "fix-list.md", "summary.md"):
+            with self.subTest(f=f):
+                self.assertIn("Checks ran on Claude Haiku, not on the model the product uses", read_text(os.path.join(out, f)))
+        rec = minimal()
+        rec["project"].update(target_model="Claude Haiku", target_model_stand_in=True)
+        r, out = self.build(rec)
+        self.assertNotIn("Stand-in model", read_text(os.path.join(out, "dashboard.html")))   # nothing has run yet
+        for bad in ({"target_model_stand_in": "yes"}, {"target_model_stand_in": True, "target_model": None}):
+            rec = minimal()
+            rec["project"].update(bad)
+            with self.subTest(bad=bad):
+                self.assertEqual(self.check(rec).returncode, 1)
 
     def test_bad_finding_ids_are_refused(self):
         for fid in ('x" onmouseover="alert(1)', "<b>", "summary", "sev-high", "p-P01", "", "a" * 41, 7, "F 1", "F1\n# x"):

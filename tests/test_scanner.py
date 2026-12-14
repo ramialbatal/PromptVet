@@ -283,6 +283,13 @@ class ReviewFixes(ScanCase):
         d = self.scan()
         self.assertIn(("p.py", 6), [(h["file"], h["line"]) for h in d["hits"] if h["pattern"] == "prompt-function"])
 
+    def test_models_named_lists_runtime_models_only(self):
+        self.write("repo/app/llm.ts", 'export const DEFAULT = "moonshotai/kimi-k2.5";\nconst alt = "gpt-4o-mini";\n')
+        self.write("repo/app/other.py", 'MODEL = "gpt-4o-mini"\n')
+        self.write("repo/tests/test_x.py", 'M = "claude-3-opus"\n')
+        d = self.scan()
+        self.assertEqual(d["models_named"], {"gpt-4o-mini": 2, "moonshotai/kimi-k2.5": 1})
+
     def test_comments_are_not_calls_or_prompts(self):
         self.write("repo/c.py", "import openai\n# NOTE: check whether the cache is stale before we reload all of the user records\n")
         self.write("repo/n.ipynb", json.dumps({"cells": [{"source": ["import openai\n", "# client.chat.completions.create(model='x')\n"]}]}, indent=1))

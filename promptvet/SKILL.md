@@ -260,8 +260,13 @@ Then give this summary and stop:
      imports and runs their code on this machine (including anything it does at import
      time). Ask for that explicitly, and check that no production credentials or URLs
      are in the environment.
-   - **Which model, whose credentials, and a spending limit.** Give the total model
-     calls (the report sums `planned_calls`).
+   - **Which model, how to reach it, and a spending limit.** Propose the model the
+     product uses (`models_named` in the scan); the human confirms or names another.
+     Ask where it runs (OpenAI, Anthropic, Azure, Gemini, Bedrock, a local Ollama, or
+     any OpenAI-compatible URL) and the name of the environment variable that will hold
+     the key. The human sets the key in their own terminal: never ask for it in chat.
+     Give the total model calls (the report sums `planned_calls`). See testing.md,
+     "Choosing the model and connecting to it".
    - **Their own rules** for `policy` checks, and **which groups** matter for
      `fairness`. These cannot be read from code.
    - **Whether anything may leave their machines** (see generated scans below).
@@ -279,7 +284,8 @@ Read `references/testing.md` before the first one. In outline:
    label that must not change, two answers that must match.
 3. **Include controls**: clean inputs that must still give the right answer. A failed
    control means a broken set-up, not a weakness.
-4. **Run locally** with promptfoo from a folder outside the repository, saving JSON to
+4. **Check the connection with one call** (testing.md has the file), then **run locally**
+   with promptfoo from a folder outside the repository, saving JSON to
    `REPO/prompt-audit/results/`. Run each attempt two or three times: one bad answer in
    three runs is a weakness.
 5. **Import and read**:
@@ -313,7 +319,8 @@ application's stated purpose and the test exchanges to an outside service
 
 ## Step 6: Rebuild the report, then stop
 
-Update `project.note` and `project.target_model`, then run the step 4 command again.
+Update `project.note` and `project.target_model` (and `target_model_stand_in` if it
+is not the production model), then run the step 4 command again.
 Check that every run check names its evidence file, that
 weaknesses carry an example, and that `limits` says which model the checks ran against,
 whether the application's guards were in the loop, sample sizes and anything blocked.

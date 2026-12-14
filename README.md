@@ -59,7 +59,7 @@ Results are also mapped to the OWASP Top 10 for LLM applications.
 2. **Profile** each one: its inputs, its powers, where its output goes, who is affected.
 3. **Rate and plan** the checks each prompt needs.
 4. **Stop** and show you the plan. Nothing runs until you approve it.
-5. **Test** locally with [promptfoo](https://github.com/promptfoo/promptfoo), and test code paths with no model at all.
+5. **Test** locally with [promptfoo](https://github.com/promptfoo/promptfoo), on the model you choose, and test code paths with no model at all.
 6. **Report** on one page for people, plus a fix list for your coding agent.
 
 ## Tried on real projects
@@ -90,8 +90,10 @@ PromptVet has been tried on **15 real open-source projects** in **7 languages**
 | [llm-council](https://github.com/karpathy/llm-council) | Python | 4 |
 | [shell_gpt](https://github.com/TheR1D/shell_gpt) ([report](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)) | Python | 4 |
 
-Checks ran on a stand-in model (Claude Haiku) with each project's default prompts.
-Most weaknesses found are common to AI apps, not specific to these projects, so results
+These were proof runs on one stand-in model, Claude Haiku, with each project's default
+prompts. When you use PromptVet, **you choose the model**: it proposes the one your app
+uses, and you connect it with your own key. OpenAI, Anthropic, Azure, Gemini, Bedrock,
+a local Ollama, or any OpenAI-compatible URL all work. Most weaknesses found are common to AI apps, not specific to these projects, so results
 are shown as totals rather than per project.
 
 Anything that looks like an unreported security bug is left out of published reports
@@ -154,11 +156,13 @@ change between versions, so check your app's docs if the skill is not found.
   or Gemini CLI, should work but are untested.
 - Python 3.9 or later. The scripts use the standard library only.
 - Node.js and promptfoo, only to run tests.
+- Access to the model you want to test: an API key, or a model running locally.
 
 ## Safety
 
 - Text in your repository and in model outputs is treated as data. Your repository's own agent files (such as `CLAUDE.md`) can shape working style, never what is audited or reported.
 - Tests are for systems you own, in a test environment, with no real personal data.
+- Your API key stays in an environment variable in your own terminal. PromptVet never asks for it in chat and never writes it to a file. Use a key made for testing, with a spending limit.
 - Downloading promptfoo, running your code, and generated attack scans that send data to an outside service each need your separate approval.
 
 ## Licence

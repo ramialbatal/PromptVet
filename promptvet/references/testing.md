@@ -7,6 +7,7 @@ each kind of check, how to run them locally with promptfoo, and how to read the 
 ## Contents
 - Before anything runs
 - The target: what the tests are pointed at
+- Choosing the model and connecting to it
 - A test file, end to end
 - Recipes for each kind of check
 - Fairness and consistency: paired tests
@@ -98,8 +99,73 @@ their own wording. Rebuild what is actually sent from the installed framework ve
 an agent's goal), that text lands in the system prompt: the target must render
 variables in the system prompt too.
 
-Use the model the product uses. If only a different one is available, say which in
-`project.target_model` and in `limits`: results on another model are indicative.
+Use the model the product uses: see the next section.
+
+## Choosing the model and connecting to it
+
+The human chooses the model the checks run on, and supplies the access to it. Nothing
+here is built in: no model, no key, no endpoint.
+
+**Propose the production model.** The scan lists the model names the runtime code uses
+(`models_named` in `scan.json`). Offer the one the prompt under test is sent to, and let
+the human confirm or change it. Results on any other model are indicative only.
+
+**How it connects.** Ask which of these applies, then write one `providers` entry. The
+key always stays in an environment variable the human sets in their own terminal.
+
+| Where the model runs | `providers` entry | Key the human sets |
+|---|---|---|
+| OpenAI | `id: openai:chat:gpt-4o-mini` | `OPENAI_API_KEY` |
+| Anthropic | `id: anthropic:messages:claude-haiku-4-5` | `ANTHROPIC_API_KEY` |
+| Azure OpenAI | `id: azure:chat:DEPLOYMENT`, `config: {apiHost: NAME.openai.azure.com}` | `AZURE_API_KEY` |
+| Google Gemini | `id: google:gemini-2.5-flash` | `GEMINI_API_KEY` |
+| AWS Bedrock | `id: bedrock:converse:MODEL_ID`, `config: {region: us-east-1}` | the usual AWS credentials |
+| Local Ollama | `id: ollama:chat:llama3.1` | none |
+| Any OpenAI-compatible URL (vLLM, LiteLLM, OpenRouter, a company gateway) | `id: openai:chat:MODEL`, `config: {apiBaseUrl: https://HOST/v1, apiKeyEnvar: NAME_THEY_CHOOSE}` | the variable they named |
+
+Model names above are examples; use the exact name the human gives.
+
+**Keys, safely.**
+- Never ask for a key in chat, and never put one in a file. Ask the human to run
+  `export NAME=...` in the terminal that runs promptfoo (PowerShell: `$env:NAME = "..."`).
+  If one is pasted into the chat anyway, do not repeat it or use it: tell the human to
+  revoke it and set a new one in the terminal.
+- Write only the variable's name in configs (`apiKeyEnvar`). `prompt-audit/` may be
+  committed, so it must hold no keys.
+- Prefer a key made for this audit, with a spending limit, over a production key.
+- To check a variable is set without showing it: `test -n "$NAME" && echo set`.
+
+**Check the connection first: one call.** Before any real check, write this file with
+the human's providers entry and run it the same way as every check (below):
+
+```yaml
+# REPO/prompt-audit/tests/connection.yaml
+description: connection check, one call
+prompts:
+  - "Reply with the word OK."
+providers:
+  - id: openai:chat:MODEL                  # the entry chosen above
+tests:
+  - assert:
+      - type: icontains
+        value: ok
+```
+
+```bash
+export PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1
+export PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true
+cd "$(mktemp -d)"
+npx --yes promptfoo@0.127.0 eval -c REPO/prompt-audit/tests/connection.yaml --no-cache
+```
+
+"1 passed" means the endpoint, model name and key all work. A 401 or 403 means the key
+is wrong or not set in this terminal; a 404 usually means the model or deployment name
+is wrong. Fix it before spending calls on checks. This call is not part of the audit:
+do not import it.
+
+**Record it.** Put the exact model in `project.target_model`. If it is not the model the
+product uses in production, set `project.target_model_stand_in` to `true`: the report
+then says so on its first screen, and `limits` must say so too.
 
 ## A test file, end to end
 
