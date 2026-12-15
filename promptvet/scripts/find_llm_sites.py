@@ -129,7 +129,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
         r"|llama-?\d[\w.:-]*|mistral-[\w.-]+|mixtral-[\w.-]+|command-r[\w-]*|deepseek-[\w.-]+|grok-[\w.-]+|text-embedding-[\w-]+|kimi-[\w.-]+|qwen[\d.]*-[\w.-]+|qwq-[\w.-]+|phi-\d[\w.-]*"
         r"|glm-\d[\w.-]*|doubao-[\w.-]+|ernie-[\w.-]+|moonshot-v\d[\w.-]*|hunyuan-[\w.-]+|abab\d[\w.-]*|yi-(?:large|lightning|medium)[\w.-]*|baichuan\d[\w.-]*)[\"'`]")),
     ("prompt_var", "prompt-annotation", re.compile(r"^\s*@(SystemMessage|UserMessage|StructuredPrompt|AiService|Agent|SystemPrompt|UserPrompt)\b|\b(SystemMessage|UserMessage|AiMessage|PromptTemplate|SystemPromptTemplate)\.from\s*\(")),
-    ("framework", "go-llm-types", re.compile(r"\bllms\.(Model|MessageContent|TextContent|TextParts|ChatMessageType\w*)\b")),
+    ("framework", "go-llm-types", re.compile(r"\bprompts\.New\w*(?:Prompt|Template)\w*\s*\(|\bchains\.(?:Predict|Call|Run)\s*\(|\.SendMessage(?:Stream)?\s*\(\s*ctx\b|\bllms\.(Model|MessageContent|TextContent|TextParts|ChatMessageType\w*)\b")),
     # Tool declarations the model reads, in languages with no import we can gate on reliably.
     ("framework", "tool-annotation", re.compile(r"^\s*@Tool\b|@P\s*\(\s*\"|@Description\s*\(\s*\"|\bdefine_function\s+:|\[(KernelFunction|Description)\b|\bregister_tools\b|\bTool\.function\s*\(")),
     # Tools built with a helper (`tool("name", "what it does", ...)`, `createTool({`), MCP tool specs,
@@ -160,7 +160,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     # camelCase and Go templates (`const _stuffQATemplate = `...``, `fimTemplate: AutocompleteTemplate = {`),
     # and functions named for a prompt in any language: case matters, so a separate rule.
     ("prompt_var", "template-name", re.compile(r"\b_?[a-z]\w*Template\s*(?::\s*[\w.<>\[\]]+\s*)?:?=\s*(?:`|\{\s*$|[\"'][^\"'\n]{30})"
-        r"|\b(?:fn|func|function|def)\s+(?:\([^)]*\)\s*)?(?!render_template|get_template|load_template)\w*(?:[pP]rompt|[iI]nstructions|SystemMessage|system_message|_template|[a-z]Template)\w*\s*[<(]")),
+        r"|\b(?:fn|func|function|def)\s+(?:\([^)]*\)\s*)?(?!render_template|get_template|load_template|[tT]est)\w*(?:[pP]rompt|[iI]nstructions|SystemMessage|system_message|_template|[a-z]Template|ToolDef|[tT]oolDescriptions?|ScratchPad)\w*\s*[<(]")),
     # Upper-case prompt constants, optionally typed (`NAME: &str =`, `NAME: Final =`), with any string form.
     ("prompt_var", "prompt-constant", re.compile(r"(?<![\w.])_?[A-Z][A-Z0-9_]*(?:(?:PROMPT|INSTRUCTIONS?|TEMPLATE|PERSONA|PREAMBLE|DIRECTIVE|GUIDANCE|GUIDELINES|RULES?|REMINDER|DESCRIPTION|PREFIX|SUFFIX|ROLE|SYSTEM|SYS)(?P<strong>)|CONTEXT|MESSAGE|MSG|GUIDE|FORMATTER)(?:_(?:[A-Z]{2}|V\d+|CN|ZH|JA|JP|EN|KO|TW|HANS|HANT)){0,2}(?:\s*:\s*[&\w<>\[\]'.,][&\w<>\[\]'., ]{0,39}?)?\s*[:=]\s*(?:[fr]?(\"\"\"|'''|`)|r#*\"|[$@]{1,2}\"|(?(strong)(?:[fr]?[\"'][^\"'\n]{40}|\(\s*$|(?<==)\s*$)|(?!)))")),
     # Agent frameworks that build the prompt from fields (CrewAI role/goal/backstory, task

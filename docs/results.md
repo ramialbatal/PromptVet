@@ -100,6 +100,34 @@ Every project got a full audit: finding the prompts, rating their risk, planning
 | [yomiyasu](https://github.com/nanaism/yomiyasu) | Python | 5 |
 | [ChatVRM](https://github.com/pixiv/ChatVRM) | TypeScript | 3 |
 
+## Blind test on 14 more projects
+
+The 50 projects above were also used to improve PromptVet, so they flatter it. To get an honest figure for code it has never seen, 14 more projects were checked in two blind batches. For each one, prompts were first listed by hand as an answer key, then PromptVet's scanner was scored against that list. The scanner points the skill at files to read, and the skill then reads them, so the file figure matters most.
+
+| | Right file flagged | Exact line |
+|---|---|---|
+| Batch 1 (8 projects), before fixes | 91% | 50% |
+| Batch 2 (6 new projects), blind, after fixes | **96%** | **64%** |
+
+Batch 1 showed gaps, which were fixed in general rules, not per project. Batch 2 was then scored without any further change. Lines the scanner misses are mostly code that assembles messages, which the skill finds by reading.
+
+| Project | Language | Batch |
+|---|---|---|
+| [open-webui](https://github.com/open-webui/open-webui) | Python | 1 |
+| [LibreChat](https://github.com/danny-avila/LibreChat) | TypeScript | 1 |
+| [FastGPT](https://github.com/labring/FastGPT) | TypeScript | 1 |
+| [continue](https://github.com/continuedev/continue) | TypeScript | 1 |
+| [tabby](https://github.com/TabbyML/tabby) | Rust | 1 |
+| [autogen](https://github.com/microsoft/autogen) | Python | 1 |
+| [langchaingo](https://github.com/tmc/langchaingo) | Go | 1 |
+| [quivr](https://github.com/QuivrHQ/quivr) | TypeScript | 1 |
+| [anything-llm](https://github.com/Mintplex-Labs/anything-llm) | JavaScript | 2 |
+| [sweep](https://github.com/sweepai/sweep) | Python | 2 |
+| [kernel-memory](https://github.com/microsoft/kernel-memory) | C# | 2 |
+| [spring-ai-alibaba](https://github.com/alibaba/spring-ai-alibaba) | Java | 2 |
+| [DB-GPT](https://github.com/eosphoros-ai/DB-GPT) | Python | 2 |
+| [goose](https://github.com/block/goose) | Rust | 2 |
+
 ## How to read this
 
 - Checks ran on one stand-in model, Claude Haiku, with each project's default prompts. When you use PromptVet, you choose the model, usually the one your app uses.
