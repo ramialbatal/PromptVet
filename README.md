@@ -75,8 +75,6 @@ prompts in **English, Chinese and Japanese**. Across all of them:
 Every gap these audits showed in PromptVet itself was fixed, and all 50 projects were
 scanned again before release. In a blind test on 6 more projects it had never seen, it flagged
 the right file for 96% of the prompts listed by hand.
-The other ~4% are usually prompts built in unusual ways, away from the model call; if a prompt you know of
-is missing from the report, point PromptVet to its file.
 **[See the full list of projects, totals and the blind test](docs/results.md).**
 Two example reports: [shell_gpt](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)
 and [ai-chatbot](https://ramialbatal.github.io/PromptVet/examples/ai-chatbot/dashboard.html).
@@ -89,8 +87,15 @@ AI apps, not specific to these projects, so results are shown as totals rather t
 
 Anything that looks like an unreported security bug is left out of published reports.
 
-## What it is not
+## Good to know
 
+- **It can miss a few prompts.** About 4 in 100, usually ones built in unusual ways, far
+  from the model call. If a prompt you know of is missing, tell PromptVet which file it is in.
+- **Results depend on your model.** Tests run on the model you choose, so a weaker or
+  stronger model can give different results than ours.
+- **Live tests need Node.js and your own API key.** Without them you still get the list of
+  prompts, their risks, the plan and the report, just no test results.
+- **Tested on Linux.** macOS and Windows have not been tested yet.
 - **Not a certificate.** A check that held up shows these attempts failed, not that nothing can.
 - **Not a generated attack scanner.** For large generated scans it points you to promptfoo's
   red-team mode, garak or PyRIT, and asks first.
