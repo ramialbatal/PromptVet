@@ -13,7 +13,7 @@ fls = load_module("find_llm_sites")
 
 
 def patterns_for(line: str) -> set:
-    return {name for _, name, rx in fls.PATTERNS if rx.search(line)}
+    return {name for _, name, pat in fls.PATTERNS if pat.search(line)}
 
 
 # (line, pattern that must match). One row per thing a real audit needed the scanner to see.
@@ -26,7 +26,7 @@ MUST_MATCH = [
     ("    const response = await createLLMResponse({", "client-call"),
     ("    const generator = llm.streamChat(promptMessages, abortController.signal, {", "client-call"),
     ("    var reply = await this.chatCompletionsClient.CompleteAsync(settings);", "client-call"),
-    ("    trial_message = UserMessage(", "prompt-builder"),
+    ("    trial_message = UserMessage(", "message-builder"),
     ("    output.push(ChatCompletionRequestMessage::System(", "prompt-builder"),
     ("    form_data['messages'] = add_or_update_system_message(", "prompt-builder"),
     ("TOOL_OPEN_PATH = ToolSchema(", "tool-builder"),
@@ -35,12 +35,21 @@ MUST_MATCH = [
     ('    description="Create/update a file on the canvas with the provided content.",', "spec-description"),
     ("const _conversationTemplate = `The following is a friendly conversation", "template-name"),
     ("const stableCodeFimTemplate: AutocompleteTemplate = {", "template-name"),
-    ("pub fn default_system_prompt() -> String {", "template-name"),
-    ("export function buildAgentInstructions({", "template-name"),
+    ("pub fn default_system_prompt() -> String {", "prompt-def-name"),
+    ("export function buildAgentInstructions({", "prompt-def-name"),
     ("    payload['instructions'] = (", "prompt-name"),
     ("critiqueExample := prompts.NewPromptTemplate(`Human: {{ .inputPrompt }}", "go-llm-types"),
     ("    output, err := chains.Predict(", "go-llm-types"),
-    ("function createBashToolDef(", "template-name"),
+    ("function createBashToolDef(", "prompt-def-name"),
+    ("export function getAgentInstructions(", "prompt-builder"),
+    ("    stream = fetchChatStream(body)", "client-call"),
+    ("    out = await self.llm.send(messages=history)", "message-call"),
+    ("    resp, err := session.SendMessage(ctx, genai.Text(q))", "message-call"),
+    ("    text = model.generate(prompt, max_tokens=200)", "client-call"),
+    ("    const { result } = await provider.complete(messages);", "client-call"),
+    ("    out = form.create(messages)", "message-call"),
+    ("    Message message = buildInstructions(context, cfg);", "prompt-builder"),
+    ("def get_summary_template(kind):", "template-name"),
     ("    this.description_for_model = `// Transform any image description", "prompt-name"),
     ("You MUST answer in JSON.", "persona"),
     ('    system_reminder = """# *SEARCH/REPLACE block* Rules:', "prompt-name"),
@@ -109,7 +118,21 @@ MUST_NOT_MATCH = [
     ("    user = self.db_client.create(name=name)", "client-call"),
     ("    response = await httpClient.SendAsync(request);", "client-call"),
     ("    model.predict(X_test)", "client-call"),
-    ("    msg = UserMessage()", "prompt-builder"),
+    ("    msg = UserMessage()", "message-builder"),
+    # ordinary code the review found flagged (1.1.1)
+    ("    lm.predict(X_test)", "client-call"),
+    ("    job = task_client.create(name)", "client-call"),
+    ("    producer.send_batch(messages=batch)", "client-call"),
+    ("    form.create(messages)", "client-call"),
+    ("    const chats = fetchChatList(userId)", "client-call"),
+    ("const rowTemplate = `<tr>${row}</tr>`", "prompt-def-name"),
+    ("function renderTemplate(name, data) {", "prompt-def-name"),
+    ("def get_email_template(kind):", "prompt-def-name"),
+    ("func (t *T) executeTemplate(w io.Writer) error {", "prompt-def-name"),
+    ("    steps = getInstructions(recipeId)", "prompt-builder"),
+    ("    setInstructions(text)", "prompt-builder"),
+    ("    const m = new UserMessage(text)", "prompt-builder"),
+    ("    err := s.hub.SendMessage(ctx, msg)", "go-llm-types"),
     ("return render_template('index.html')", "template-name"),
     ("def render_template(name):", "template-name"),
     ("async def test_async_model_prompt(self, async_mock_model):", "template-name"),
@@ -158,10 +181,10 @@ class Patterns(unittest.TestCase):
                  'x = "' + "\\" * 3990, "(" * 2000 + ")" * 2000, "you are a " + "b " * 1990,
                  "@" + "A" * 3999, "role: " + "w " * 1995, "prompt = " + "f" * 3990,
                  "prompt:" + " " * 4000 + "x", "SYSTEM_PROMPT:" + " " * 4000 + "x", "'openai/a" + "1" * 4000]
-        for _, name, rx in fls.PATTERNS:
+        for _, name, pat in fls.PATTERNS:
             for s in nasty:
                 t = time.perf_counter()
-                rx.search(s)
+                pat.search(s)
                 with self.subTest(pattern=name, sample=s[:12]):
                     self.assertLess(time.perf_counter() - t, 1.0)   # catastrophic backtracking takes seconds
 
@@ -174,6 +197,34 @@ class Patterns(unittest.TestCase):
                 rx.match(s)
                 with self.subTest(rx=rx.pattern[:30], sample=s[:12]):
                     self.assertLess(time.perf_counter() - t, 1.0)
+
+
+class NoBacktracking(unittest.TestCase):
+    """Lines built to make a rule backtrack (each took 0.1 to 24 seconds in 1.1.1). A file can hold
+    thousands of lines, so every rule must stay far below that."""
+    CAP = fls.LINE_CAP
+    LINES = ["x = " + "get_chat_completions_" * 300, "add_user_message" * 300, "x = " + "prompt" * 700,
+             "def " + "aTemplate" * 450, "reminder" * 500, "x." + "generate" * 500 + "(prompt",
+             "def " + "Prompt" * 700, "    def " + "ToolDef" * 600, "x = " + "get_" * 1000, "set_" * 1000,
+             "rubric" * 700, "promt" * 800, "final " * 700, "public " * 600, "x = pub " * 500]
+
+    def test_rules(self):
+        for _, name, pat in fls.PATTERNS:
+            for s in self.LINES:
+                s = s[:self.CAP]
+                t = time.perf_counter()
+                pat.search(s)
+                with self.subTest(pattern=name, sample=s[:16]):
+                    self.assertLess(time.perf_counter() - t, 0.05)
+
+    def test_line_matchers(self):
+        for pat in (fls.DEF_LINE, fls.FN_DEF, fls.CLASS_LINE, fls.IMPORT_LINE, fls.PROMPT_RETURN):
+            for s in self.LINES:
+                s = s[:self.CAP]
+                t = time.perf_counter()
+                pat.match(s)
+                with self.subTest(pattern=pat.pattern[:30], sample=s[:16]):
+                    self.assertLess(time.perf_counter() - t, 0.05)
 
 
 class ScanHelpdesk(TempDirCase):
@@ -231,6 +282,17 @@ class EdgeCases(ScanCase):
         self.write("repo/w.py", "x = 1\r\ny = 2\r\nSYSTEM_PROMPT = 'You are a judge.'\r\n", "w")
         d = self.scan()
         self.assertIn(3, self.lines_of(d, "w.py"))
+
+    def test_common_shapes_need_an_llm_import(self):
+        """Message objects, `messages=` calls and HTML templates count only in files that use an LLM library."""
+        body = ("const rowTemplate = `<tr>${row}</tr>`\n"
+                "const m = new UserMessage(text)\n"
+                "producer.send_batch(messages=batch)\n")
+        self.write("repo/plain.js", body)
+        self.write("repo/llm.js", "import OpenAI from 'openai'\n" + body)
+        d = self.scan()
+        self.assertEqual(self.lines_of(d, "plain.js"), [])
+        self.assertEqual(self.lines_of(d, "llm.js")[-3:], [2, 3, 4])
 
     def test_huge_line_is_cut_not_hung(self):
         self.write("repo/min.js", "var a=" + "x" * 200000 + ';var p="You are a helpful bot";\n')

@@ -280,7 +280,8 @@ class AuditReports(BuildCase):
 
     def setUp(self):
         super().setUp()
-        self.bd = load_module("build_dashboard")
+        self.bd = load_module("_audit_record")
+        self.render = load_module("_report_render")
 
     def errs_warns(self, rec):
         return self.bd.validate(rec)
@@ -305,8 +306,8 @@ class AuditReports(BuildCase):
         self.assertTrue(any("covered_by" in x for x in errs), errs)                      # two prompts cannot cover each other
 
     def test_model_line_and_calls_phrase(self):
-        self.assertEqual(self.bd.model_line({"stage": "tested", "project": {"planned_model": "m"}}), "model tested not recorded")
-        self.assertEqual(self.bd.calls_phrase({"calls_unknown": 0, "planned_calls": 0, "not_run": 3}), "")
+        self.assertEqual(self.render.model_line({"stage": "tested", "project": {"planned_model": "m"}}), "model tested not recorded")
+        self.assertEqual(self.render.calls_phrase({"calls_unknown": 0, "planned_calls": 0, "not_run": 3}), "")
 
     def test_covered_by_names_missing_families(self):
         errs, _ = self.errs_warns(self.cover(two_prompts(), ["prompt-leak", "fairness", "policy"], "P02"))
