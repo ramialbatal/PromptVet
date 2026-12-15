@@ -106,7 +106,7 @@ _SNAKE_SETTER = re.compile(r"(?:add|update|apply|insert|append|prepend|set)_")
 _SNAKE_TURN = re.compile(r"(?:system|user)_(?:message|prompt)")
 _CAMEL_SETTER = re.compile(r"(?:add|apply|append|prepend|set|build|get|construct)[A-Z_]")
 _CAMEL_TURN = re.compile(r"SystemMessage|SystemPrompt|UserPrompt|(?:Agent|System|Model|Llm|LLM)[A-Za-z]{0,20}Instructions?")
-_BUILD_INSTRUCTIONS = re.compile(r"build[A-Z]\w{0,40}Instructions|buildInstructions")
+_BUILD_INSTRUCTIONS = re.compile(r"(?:add|apply|append|prepend|build)(?:[A-Z]\w{0,40})?Instructions")
 _PROMPT_DEF = re.compile(r"[pP]rompt|[iI]nstructions|SystemMessage|system_message|ToolDef|[tT]oolDescriptions?|ScratchPad")
 _TEMPLATE_DEF = re.compile(r"_template|[a-z]Template")
 _NOT_PROMPT_DEF = re.compile(r"render_template|get_template|load_template|[tT]est")
@@ -361,7 +361,7 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     )),
     # --- imports ---------------------------------------------------------------
     ("import", "llm-library", rx(
-        r"^[ \t]*(from|import)\s+(openai|anthropic|google\.generativeai|google\.genai|google\s+import\s+genai|vertexai|mistralai|cohere|groq|together|litellm|ollama|replicate|langchain\w*|langgraph|llama_index|transformers|huggingface_hub|dspy|instructor|pydantic_ai|mcp|fastmcp|deepagents|strands|smolagents|zhipuai|dashscope|qianfan|agents(?=\s+import\s+[^\n]*\b(Agent|Runner|function_tool|ModelSettings)\b)|claude_agent_sdk|semantic_kernel|autogen|crewai(_tools)?|haystack)\b",
+        r"^[ \t]*(from|import)\s+(openai|anthropic|google\.generativeai|google\.genai|google\s+import\s+genai|vertexai|mistralai|cohere|groq|together|litellm|ollama|replicate|langchain\w*|langgraph|llama_index|transformers|huggingface_hub|dspy|instructor|pydantic_ai|mcp|fastmcp|deepagents|strands|smolagents|zhipuai|dashscope|qianfan|agents(?=\s+import\s+[^\n]*\b(Agent|Runner|function_tool|ModelSettings)\b)|claude_agent_sdk|semantic_kernel|autogen(?:_\w+)?|crewai(_tools)?|haystack)\b",
         r"""(require\(|from\s+)[\"'](openai|@anthropic-ai/[\w-]+|@google/(generative-ai|genai)|@google-cloud/vertexai|@mistralai/[\w-]+|cohere-ai|groq-sdk|ai|@ai-sdk/[\w-]+|ollama|replicate|langchain|@langchain/[\w-]+|llamaindex|@aws-sdk/client-bedrock-runtime|@huggingface/inference|openai-edge)(/[\w./-]+)?[\"']""",
         r'\"github\.com/(sashabaranov/go-openai|openai/openai-go|anthropics/anthropic-sdk-go|tmc/langchaingo|google/generative-ai-go|cloudwego/eino|chaitin/ModelKit|mark3labs/mcp-go|modelcontextprotocol/go-sdk)',
         r"^[ \t]*import\s+(OllamaKit|OpenAI|FoundationModels|GoogleGenerativeAI|SwiftAnthropic|AnthropicSwiftSDK)\s*$",
@@ -380,9 +380,13 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
         r"""\[[\"'](?:system|instructions?|system_?prompt|prompt)[\"']\]\s*=\s*\S""",
         flags=ICASE,
     )),
-    # Functions named for a prompt in any language (`def build_prompt(`, Go `func (a *Agent) SystemMessage(`).
-    ("prompt_var", "prompt-def-name", NameRule(DEFINED, prompt_def, "<a function named for a prompt>")),
-    # camelCase and Go templates (`const _stuffQATemplate = `...``, `fimTemplate: AutocompleteTemplate = {`)
+    # Functions named for a prompt in any language (`def build_prompt(`, Go `func (a *Agent) SystemMessage(`),
+    # and objects typed as a template (`fimTemplate: AutocompleteTemplate = {`).
+    ("prompt_var", "prompt-def-name", AnyOf(
+        NameRule(DEFINED, prompt_def, "<a function named for a prompt>"),
+        rx(r"\b_?[a-z]\w*Template\s*:\s*[A-Z]\w*Template\s*=\s*\{"),   # `fimTemplate: AutocompleteTemplate = {`
+    )),
+    # camelCase and Go templates (`const _stuffQATemplate = `...``)
     # and template functions: web code has HTML templates too, so only in files that use an LLM library.
     ("prompt_var", "template-name", AnyOf(
         rx(r"""\b_?[a-z]\w*Template\s*(?::\s*[\w.<>\[\]]+\s*)?:?=\s*(?:`|\{\s*$|[\"'][^\"'\n]{30})"""),
