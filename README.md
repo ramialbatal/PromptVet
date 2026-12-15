@@ -75,6 +75,8 @@ prompts in **English, Chinese and Japanese**. Across all of them:
 Every gap these audits showed in PromptVet itself was fixed, and all 50 projects were
 scanned again before release. In a blind test on 6 more projects it had never seen, it flagged
 the right file for 96% of the prompts listed by hand.
+The other ~4% are usually prompts built in unusual ways, away from the model call; if a prompt you know of
+is missing from the report, point PromptVet to its file.
 **[See the full list of projects, totals and the blind test](docs/results.md).**
 Two example reports: [shell_gpt](https://ramialbatal.github.io/PromptVet/examples/shell_gpt/dashboard.html)
 and [ai-chatbot](https://ramialbatal.github.io/PromptVet/examples/ai-chatbot/dashboard.html).
