@@ -95,7 +95,8 @@ Anything that looks like an unreported security bug is left out of published rep
   stronger model can give different results than ours.
 - **Live tests need Node.js and your own API key.** Without them you still get the list of
   prompts, their risks, the plan and the report, just no test results.
-- **Tested on Linux.** macOS and Windows have not been tested yet.
+- **Works on macOS, Windows and Linux.** Its automated tests run on all three; the real-project
+  audits above ran on Linux.
 - **Not a certificate.** A check that held up shows these attempts failed, not that nothing can.
 - **Not a generated attack scanner.** For large generated scans it points you to promptfoo's
   red-team mode, garak or PyRIT, and asks first.
